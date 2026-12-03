@@ -31,7 +31,15 @@ from types import SimpleNamespace
 import aiohttp
 import dotenv
 
-from . import Client, RequestFailedError, UserExpiredError
+from . import LOCAL_TZ, Client, RequestFailedError, UserExpiredError, tz
+
+
+def parse_local_datetime(value: str) -> datetime:
+    """Parse an ISO datetime; naive values are taken as Europe/Madrid time."""
+    dt = datetime.fromisoformat(value)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=LOCAL_TZ)
+    return dt
 
 
 def build_arg_parser():
@@ -49,8 +57,8 @@ def build_arg_parser():
     parser.add_argument("--get-historical-generation", action="store_true")
     parser.add_argument("--get-historical-power-demand", action="store_true")
     parser.add_argument("--get-in-progress-consumption", action="store_true")
-    parser.add_argument("--start", type=datetime.fromisoformat)
-    parser.add_argument("--end", type=datetime.fromisoformat)
+    parser.add_argument("--start", type=parse_local_datetime)
+    parser.add_argument("--end", type=parse_local_datetime)
 
     parser.add_argument(
         "--check-auth-validity",
@@ -103,7 +111,9 @@ async def amain():
         if args.get_measure:
             return await client.get_measure()
 
-        now_day = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        now_day = datetime.now(LOCAL_TZ).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
         seven_days = timedelta(days=7)
         start = args.start
         end = args.end

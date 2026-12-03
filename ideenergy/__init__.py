@@ -35,12 +35,14 @@ from .types import (
     Measure,
     PeriodValue,
 )
+from .tz import LOCAL_TZ
 
 # def sanitize_address(address):
 #     return " ".join([x.strip().capitalize() for x in address.split(" ") if x])
 
 
 __all__ = [
+    "LOCAL_TZ",
     "Client",
     "ClientError",
     "CommandError",

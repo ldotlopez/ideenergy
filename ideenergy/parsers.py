@@ -19,7 +19,6 @@
 import itertools
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from . import client
 from .types import (
@@ -31,28 +30,23 @@ from .types import (
     InProgressConsumption,
     PeriodValue,
 )
-
-LOCAL_TZ = ZoneInfo("Europe/Madrid")
+from .tz import LOCAL_TZ
 
 
 def _elapsed_hour_period(base_dt: datetime, idx: int) -> tuple[datetime, datetime]:
     """Return the ``idx``-th real elapsed hour from a naive Spanish local origin.
 
-    Naive ``base_dt + timedelta(hours=idx)`` assumes every day has 24 hours, so
-    it invents a 02:00 hour on the spring DST day and drops the repeated 02:00
-    hour on the autumn one, shifting every later value. Count hours in UTC and
-    convert each boundary back to Europe/Madrid instead.
-
-    Boundaries are returned naive (as the public API has always done), but keep
-    ``fold``: the repeated autumn hour comes back as ``02:00`` with ``fold=1``.
-    ``dt.replace(tzinfo=ZoneInfo("Europe/Madrid"))`` recovers the exact instant.
-    Note that naive comparisons ignore ``fold``, so both autumn ``02:00`` starts
-    compare equal.
+    ``base_dt`` is a naive datetime parsed from upstream, interpreted as
+    Europe/Madrid time. Naive ``base_dt + timedelta(hours=idx)`` assumes every
+    day has 24 hours, so it invents a 02:00 hour on the spring DST day and
+    drops the repeated 02:00 hour on the autumn one, shifting every later
+    value. Count hours in UTC and convert each boundary back to Europe/Madrid
+    instead. Boundaries are timezone-aware.
     """
     base_utc = base_dt.replace(tzinfo=LOCAL_TZ).astimezone(UTC)
     start = (base_utc + timedelta(hours=idx)).astimezone(LOCAL_TZ)
     end = (base_utc + timedelta(hours=idx + 1)).astimezone(LOCAL_TZ)
-    return start.replace(tzinfo=None), end.replace(tzinfo=None)
+    return start, end
 
 
 def parser_generic_historical_data(data, base_dt: datetime) -> dict[str, Any]:
@@ -68,7 +62,9 @@ def parser_generic_historical_data(data, base_dt: datetime) -> dict[str, Any]:
 
     g = (_normalize(idx, item) for (idx, item) in enumerate(data["y"]["data"][0]))
     historical_values = [x for x in g if x is not None]
-    historical_values = list(sorted(historical_values, key=lambda x: x.start))
+    historical_values = list(
+        sorted(historical_values, key=lambda x: x.start.timestamp())
+    )
 
     return {
         # "accumulated": float(data["acumulado"]),
@@ -105,7 +101,7 @@ def parse_historical_consumption(data) -> HistoricalConsumption:
             )
         )
 
-    ret.periods = list(sorted(ret.periods, key=lambda x: x.start))
+    ret.periods = list(sorted(ret.periods, key=lambda x: x.start.timestamp()))
 
     return ret
 
@@ -114,6 +110,7 @@ def parse_in_progress_consumption(data) -> InProgressConsumption:
     ret = InProgressConsumption()
     periods = ret.periods
     onehour = timedelta(hours=1)
+    seen: set[str] = set()
     fechas = data.get("fechas")
     consumos = data.get("consumos")
     if not (fechas and consumos):
@@ -123,8 +120,13 @@ def parse_in_progress_consumption(data) -> InProgressConsumption:
             # between 00:00 and 01:00: {'mensaje': 'No existen datos disponibles'}
             return ret
     for endstr, value in zip(data["fechas"], data["consumos"]):
-        end = datetime.strptime(endstr, "%Y-%m-%d %H")
-        periods.append(PeriodValue(start=end - onehour, end=end, value=value))
+        # Labels are period ends in Madrid local time; a repeated label is the
+        # second occurrence of the autumn DST hour.
+        naive_end = datetime.strptime(endstr, "%Y-%m-%d %H")
+        end = naive_end.replace(tzinfo=LOCAL_TZ, fold=1 if endstr in seen else 0)
+        seen.add(endstr)
+        start = (end.astimezone(UTC) - onehour).astimezone(LOCAL_TZ)
+        periods.append(PeriodValue(start=start, end=end, value=value))
     return ret
 
 
@@ -141,7 +143,9 @@ def parse_historical_generation(data) -> HistoricalGeneration:
 def parse_historical_power_demand_data(data) -> HistoricalPowerDemand:
     def _normalize_item(item: dict) -> DemandAtInstant:
         return DemandAtInstant(
-            dt=datetime.strptime(item["name"], "%d/%m/%Y %H:%M"),
+            dt=datetime.strptime(item["name"], "%d/%m/%Y %H:%M").replace(
+                tzinfo=LOCAL_TZ, fold=0
+            ),
             value=item["y"],
         )
 
@@ -149,6 +153,6 @@ def parse_historical_power_demand_data(data) -> HistoricalPowerDemand:
     potMaxMens = list(itertools.chain.from_iterable(potMaxMens))
 
     demands = [_normalize_item(x) for x in potMaxMens]
-    demands = list(sorted(demands, key=lambda x: x.dt))
+    demands = list(sorted(demands, key=lambda x: x.dt.timestamp()))
 
     return HistoricalPowerDemand(demands=demands)
