@@ -55,7 +55,7 @@ ideenergy --get-historical-consumption --start 2026-01-01 --end 2026-01-07
 
 Main options: `--contract`, `--list-contracts`, `--get-measure`, `--get-historical-consumption`,
 `--get-historical-generation`, `--get-historical-power-demand`, `--get-in-progress-consumption`,
-`--start` / `--end` (ISO 8601, last 7 days by default). `-u/--username` and `-p/--password` are also accepted.
+`--start` / `--end` (ISO 8601, Madrid time unless an offset is given; last 7 days by default). `-u/--username` and `-p/--password` are also accepted.
 
 > `--trace-http-requests` is for debugging only: it dumps all traffic, **including your password and session cookies**.
 > `--check-auth-validity` runs for hours and logs in repeatedly: don't use it against the real API unless you know what you are doing.
@@ -107,6 +107,8 @@ Login happens automatically on the first call and the session renews itself.
 | `get_historical_generation(start, end)` | Historical generation (self-consumption) |
 | `get_historical_power_demand()` | Power demand (last year) |
 | `is_icp_ready()` | Check whether the ICP is available |
+
+Datetimes are timezone-aware: `start`/`end` must carry a timezone (naive values raise `ValueError`), and returned periods are in Europe/Madrid (`ideenergy.LOCAL_TZ`), including DST days (23/25 hours).
 
 Errors: `ClientError` and subclasses (`RequestFailedError`, `CommandError`, `InvalidData`, `InvalidContractError`, `UserExpiredError`).
 

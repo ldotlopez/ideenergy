@@ -19,12 +19,12 @@
 import random
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import aiohttp
 
-from .client import Client, auth_required
+from .client import Client, _resolve_range, auth_required
 from .types import HistoricalGeneration  # noqa: F401
 from .types import HistoricalPowerDemand  # noqa: F401
 from .types import (
@@ -32,6 +32,7 @@ from .types import (
     HistoricalConsumption,
     Measure,
 )
+from .tz import LOCAL_TZ
 
 
 class MockClient(Client):
@@ -174,16 +175,16 @@ class MockClient(Client):
     async def get_historical_consumption(
         self, start: datetime | None = None, end: datetime | None = None
     ) -> HistoricalConsumption:
-        start = start or datetime.now()
-        end = end or datetime.now()
-        start = start.replace(minute=0, second=0)
-        end = end.replace(minute=0, second=0)
+        start, end = _resolve_range(start, end)
+        start = start.replace(minute=0, second=0, microsecond=0)
+        end = end.replace(minute=0, second=0, microsecond=0)
 
-        with preseed_random((start, end)) as rand:
+        seed = (int(start.timestamp()), int(end.timestamp()))
+        with preseed_random(seed) as rand:
             periods = [
                 ConsumptionForPeriod(
                     start=dt,
-                    end=dt + timedelta(hours=1),
+                    end=(dt.astimezone(UTC) + timedelta(hours=1)).astimezone(LOCAL_TZ),
                     value=rand.randint(0, 1000),
                     desglosed={},
                 )
@@ -198,9 +199,15 @@ class MockClient(Client):
 def datetime_range(
     start: datetime, end: datetime, step: timedelta
 ) -> Iterator[datetime]:
-    curr = start
-    while curr < end:
-        yield curr
+    """Yield aware datetimes from ``start`` (inclusive) to ``end`` (exclusive).
+
+    Steps are elapsed time (UTC arithmetic), results are in ``start``'s zone.
+    """
+    zone = start.tzinfo
+    curr = start.astimezone(UTC)
+    limit = end.astimezone(UTC)
+    while curr < limit:
+        yield curr.astimezone(zone)
         curr = curr + step
 
 
