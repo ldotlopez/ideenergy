@@ -52,7 +52,9 @@ from .types import (
     HistoricalPowerDemand,
     InProgressConsumption,
     Measure,
+    PeriodValue,
 )
+from .tz import LOCAL_TZ, as_local
 
 LOGGER = logging.getLogger(__name__)
 
@@ -71,6 +73,24 @@ SESSION_AUTO_REFRESH = True
 C = TypeVar("C", bound="Client")
 P = ParamSpec("P")
 R = TypeVar("R")
+_P = TypeVar("_P", bound=PeriodValue)
+
+
+def _resolve_range(
+    start: datetime | None, end: datetime | None
+) -> tuple[datetime, datetime]:
+    """Apply defaults, require aware datetimes and return them in Madrid time."""
+    # Validate what the caller passed before deriving defaults from it.
+    end = datetime.now(LOCAL_TZ) if end is None else as_local(end, "end")
+    start = end - timedelta(days=7) if start is None else as_local(start, "start")
+    start, end = sorted((start, end), key=lambda x: x.timestamp())
+    return start, end
+
+
+def _trim_periods(periods: list[_P], start: datetime, end: datetime) -> list[_P]:
+    """Keep periods fully inside ``[start, end]``, compared by instant."""
+    lo, hi = start.timestamp(), end.timestamp()
+    return [x for x in periods if x.start.timestamp() >= lo and x.end.timestamp() <= hi]
 
 
 def auth_required(
@@ -354,16 +374,13 @@ class Client:
     async def get_historical_consumption(
         self, start: datetime | None = None, end: datetime | None = None
     ) -> HistoricalConsumption:
-        end = end or datetime.now()
-        start = start or end - timedelta(days=7)
-
-        start, end = sorted((start, end))
+        start, end = _resolve_range(start, end)
         url = _CONSUMPTION_PERIOD_ENDPOINT.format(start=start, end=end)
 
         data = await self.request_json("GET", url, encoding="iso-8859-1")
 
         ret = parsers.parse_historical_consumption(data)
-        ret.periods = [x for x in ret.periods if x.start >= start and x.end <= end]
+        ret.periods = _trim_periods(ret.periods, start, end)
 
         LOGGER.debug(f"{self}: historical consumption fetched succesfully")
 
@@ -380,14 +397,12 @@ class Client:
     async def get_historical_generation(
         self, start: datetime | None = None, end: datetime | None = None
     ) -> HistoricalGeneration:
-        end = end or datetime.now()
-        start = start or end - timedelta(days=7)
-
-        start, end = sorted((start, end))
+        start, end = _resolve_range(start, end)
         url = _GENERATION_PERIOD_ENDPOINT.format(start=start, end=end)
 
         data = await self.request_json("GET", url, encoding="iso-8859-1")
         ret = parsers.parse_historical_generation(data)
+        ret.periods = _trim_periods(ret.periods, start, end)
 
         LOGGER.debug(f"{self}: historical generation fetched succesfully")
 
