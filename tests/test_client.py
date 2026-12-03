@@ -19,15 +19,16 @@
 
 
 import asyncio
+import json
 import os
 import unittest
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, Mock, patch
 
 import aiohttp
 
-from ideenergy import Client, MockClient
-from ideenergy.cli import probe_auth_validity
+from ideenergy import LOCAL_TZ, Client, MockClient
+from ideenergy.cli import parse_local_datetime, probe_auth_validity
 from ideenergy.client import _LOGIN_ENDPOINT
 
 FIXTURES_DIR = os.path.dirname(__file__) + "/fixtures"
@@ -41,7 +42,9 @@ def read_fixture(fixture_name: str):
 class TestClient(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.client = Client(None, "x", "y")
-        self.end = datetime.now().replace(hour=0, minute=0, second=0)
+        self.end = datetime.now(LOCAL_TZ).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
         self.start = self.end - timedelta(days=7)
 
     async def test_login_ok(self):
@@ -73,10 +76,17 @@ class TestClient(unittest.IsolatedAsyncioTestCase):
             new_class=AsyncMock,
             side_effect=[read_fixture("historical-generation")],
         ):
-            ret = await self.client.get_historical_generation(self.start, self.end)
+            # The fixture covers 2022-08-19 .. 2022-08-25; periods are trimmed
+            # to the requested range, so ask for exactly that week.
+            start = datetime(2022, 8, 19, tzinfo=LOCAL_TZ)
+            ret = await self.client.get_historical_generation(
+                start, start + timedelta(days=7)
+            )
 
             self.assertEqual(len(ret.periods), 168)
-            self.assertEqual(ret.periods[25].start, datetime(2022, 8, 20, 1, 0))
+            self.assertEqual(
+                ret.periods[25].start, datetime(2022, 8, 20, 1, 0, tzinfo=LOCAL_TZ)
+            )
             self.assertEqual(ret.periods[25].value, 0.0)
 
     @patch("ideenergy.Client.is_logged", return_value=True)
@@ -92,8 +102,111 @@ class TestClient(unittest.IsolatedAsyncioTestCase):
             ret = await self.client.get_historical_power_demand()
 
             self.assertEqual(len(ret.demands), 58)
-            self.assertEqual(ret.demands[25].dt, datetime(2022, 5, 28, 22, 15))
+            self.assertEqual(
+                ret.demands[25].dt, datetime(2022, 5, 28, 22, 15, tzinfo=LOCAL_TZ)
+            )
             self.assertEqual(ret.demands[25].value, 2816.0)
+
+
+def historical_payload(date: str, hours: int) -> bytes:
+    return json.dumps(
+        [
+            {
+                "fechaDesde": date,
+                "periodos": ["P1"],
+                "total": float(hours),
+                "totalesPeriodosTarifarios": [float(hours)],
+                "valores": [float(i) for i in range(hours)],
+                "valoresPeriodosTarifarios": [[float(i)] for i in range(hours)],
+            }
+        ]
+    ).encode("iso-8859-1")
+
+
+class TestAwareRange(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.client = Client(None, "x", "y")
+        patcher = patch("ideenergy.Client.is_logged", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    async def test_naive_range_rejected_without_requests(self):
+        naive = datetime(2026, 1, 1)
+        aware = datetime(2026, 1, 2, tzinfo=LOCAL_TZ)
+        for method in ("get_historical_consumption", "get_historical_generation"):
+            fn = getattr(self.client, method)
+            with patch("ideenergy.Client.request_bytes", new_callable=AsyncMock) as rb:
+                with self.assertRaisesRegex(ValueError, "start must be"):
+                    await fn(naive, aware)
+                with self.assertRaisesRegex(ValueError, "end must be"):
+                    await fn(aware, naive)
+                with self.assertRaisesRegex(ValueError, "end must be"):
+                    await fn(aware - timedelta(days=1), naive)
+                rb.assert_not_awaited()
+
+    async def test_naive_end_alone_names_end(self):
+        naive = datetime(2026, 1, 1)
+        with patch("ideenergy.Client.request_bytes", new_callable=AsyncMock) as rb:
+            with self.assertRaisesRegex(ValueError, "end must be"):
+                await self.client.get_historical_consumption(end=naive)
+            rb.assert_not_awaited()
+
+    async def test_utc_input_uses_madrid_date_in_url(self):
+        # 23:30 UTC on Jan 1st is already 00:30 on Jan 2nd in Madrid
+        start = datetime(2026, 1, 1, 23, 30, tzinfo=UTC)
+        end = start + timedelta(days=1)
+        for method in ("get_historical_consumption", "get_historical_generation"):
+            with patch(
+                "ideenergy.Client.request_json",
+                new_callable=AsyncMock,
+                side_effect=KeyError,
+            ) as rj:
+                with self.assertRaises(KeyError):
+                    await getattr(self.client, method)(start, end)
+            url = rj.await_args.args[1]
+            self.assertIn("02-01-2026", url)
+            self.assertIn("03-01-2026", url)
+            self.assertNotIn("01-01-2026", url)
+
+    async def test_trim_by_instant_on_repeated_hour(self):
+        payload = historical_payload("25-10-2026", 25)
+        # Window covers the second 02:00 hour (01:00 UTC) up to 04:00 local.
+        start = datetime(2026, 10, 25, 1, 0, tzinfo=UTC)  # 02:00 fold=1
+        end = datetime(2026, 10, 25, 4, 0, tzinfo=LOCAL_TZ)  # 03:00 UTC
+        with patch(
+            "ideenergy.Client.request_bytes",
+            new_callable=AsyncMock,
+            return_value=payload,
+        ):
+            ret = await self.client.get_historical_consumption(start, end)
+
+        self.assertEqual([p.value for p in ret.periods], [3.0, 4.0])
+        self.assertEqual(ret.periods[0].start.fold, 1)
+        self.assertEqual(ret.periods[0].start.timestamp(), start.timestamp())
+
+    async def test_reversed_range_is_sorted(self):
+        payload = historical_payload("20-08-2022", 24)
+        start = datetime(2022, 8, 20, tzinfo=LOCAL_TZ)
+        with patch(
+            "ideenergy.Client.request_bytes",
+            new_callable=AsyncMock,
+            return_value=payload,
+        ):
+            ret = await self.client.get_historical_consumption(
+                start + timedelta(hours=3), start
+            )
+        self.assertEqual(len(ret.periods), 3)
+
+
+class TestCliHelpers(unittest.TestCase):
+    def test_parse_local_datetime_attaches_madrid_to_naive(self):
+        dt = parse_local_datetime("2026-07-01T10:00")
+        self.assertIs(dt.tzinfo, LOCAL_TZ)
+        self.assertEqual(dt.utcoffset(), timedelta(hours=2))
+
+    def test_parse_local_datetime_keeps_explicit_offset(self):
+        dt = parse_local_datetime("2026-07-01T10:00:00+00:00")
+        self.assertEqual(dt.utcoffset(), timedelta(0))
 
 
 class TestMockClient(unittest.IsolatedAsyncioTestCase):
@@ -107,7 +220,7 @@ class TestMockClient(unittest.IsolatedAsyncioTestCase):
 
     async def test_historical_consumption_is_deterministic(self):
         client = MockClient(None, "x", "y")
-        start = datetime(2026, 1, 1)
+        start = datetime(2026, 1, 1, tzinfo=LOCAL_TZ)
         end = start + timedelta(days=1)
 
         ret = await client.get_historical_consumption(start, end)
@@ -116,6 +229,39 @@ class TestMockClient(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ret.periods[0].start, start)
         self.assertEqual(ret.periods[-1].end, end)
         self.assertEqual(ret.total, sum(period.value for period in ret.periods))
+
+    async def test_naive_range_rejected(self):
+        client = MockClient(None, "x", "y")
+        naive = datetime(2026, 1, 1)
+        aware = datetime(2026, 1, 2, tzinfo=LOCAL_TZ)
+
+        with self.assertRaisesRegex(ValueError, "start must be timezone-aware"):
+            await client.get_historical_consumption(naive, aware)
+        with self.assertRaisesRegex(ValueError, "end must be timezone-aware"):
+            await client.get_historical_consumption(aware, naive)
+
+    async def test_defaults_to_last_seven_days(self):
+        client = MockClient(None, "x", "y")
+
+        ret = await client.get_historical_consumption()
+
+        self.assertIn(len(ret.periods), (167, 168, 169))
+
+    async def test_autumn_dst_day_has_25_contiguous_hours(self):
+        client = MockClient(None, "x", "y")
+        start = datetime(2026, 10, 25, tzinfo=LOCAL_TZ)
+        end = datetime(2026, 10, 26, tzinfo=LOCAL_TZ)
+
+        periods = (await client.get_historical_consumption(start, end)).periods
+
+        self.assertEqual(len(periods), 25)
+        for p in periods:
+            self.assertIs(p.start.tzinfo, LOCAL_TZ)
+            self.assertEqual(p.end.timestamp() - p.start.timestamp(), 3600)
+        for prev, cur in zip(periods, periods[1:]):
+            self.assertEqual(prev.end.timestamp(), cur.start.timestamp())
+        self.assertEqual(periods[0].start, start)
+        self.assertEqual(periods[-1].end, end)
 
     async def test_concurrent_clients_do_not_share_state(self):
         client1 = MockClient(None, "x", "y", contract="111")
