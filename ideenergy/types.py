@@ -27,6 +27,13 @@ class Measure:
 
 
 @dataclass
+class ICPReconnectResult:
+    success: bool
+    max_reached: bool
+    rearme: int
+
+
+@dataclass
 class PeriodValue:
     start: datetime
     end: datetime

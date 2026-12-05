@@ -27,9 +27,16 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import aiohttp
 
-from ideenergy import LOCAL_TZ, Client, MockClient
+from ideenergy import (
+    LOCAL_TZ,
+    Client,
+    CommandError,
+    ICPReconnectResult,
+    InvalidData,
+    MockClient,
+)
 from ideenergy.cli import parse_local_datetime, probe_auth_validity
-from ideenergy.client import _LOGIN_ENDPOINT
+from ideenergy.endpoints import _ICP_RECONNECT_ENDPOINT, _LOGIN_ENDPOINT
 
 FIXTURES_DIR = os.path.dirname(__file__) + "/fixtures"
 
@@ -106,6 +113,62 @@ class TestClient(unittest.IsolatedAsyncioTestCase):
                 ret.demands[25].dt, datetime(2022, 5, 28, 22, 15, tzinfo=LOCAL_TZ)
             )
             self.assertEqual(ret.demands[25].value, 2816.0)
+
+
+class TestICPReconnect(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.client = Client(None, "x", "y")
+        logged_in = patch.object(Client, "is_logged", True)
+        logged_in.start()
+        self.addCleanup(logged_in.stop)
+
+    async def test_reconnect_returns_typed_result(self):
+        for success, max_reached, rearme, expected in (
+            ("true", "false", 0, ICPReconnectResult(True, False, 0)),
+            (True, True, "2", ICPReconnectResult(True, True, 2)),
+        ):
+            data = {"success": success, "maximoRearme": max_reached, "rearme": rearme}
+            with (
+                self.subTest(data=data),
+                patch.object(Client, "request_json", return_value=data) as request,
+            ):
+                self.assertEqual(await self.client.reconnect_icp(), expected)
+                request.assert_awaited_once_with(
+                    "POST", _ICP_RECONNECT_ENDPOINT, json={}
+                )
+
+    async def test_reconnect_rejection_raises_command_error(self):
+        for data in ({}, {"success": False}, {"success": "false"}):
+            with (
+                self.subTest(data=data),
+                patch.object(Client, "request_json", return_value=data),
+                self.assertRaises(CommandError) as error,
+            ):
+                await self.client.reconnect_icp()
+            self.assertEqual(error.exception.data, data)
+
+    async def test_reconnect_invalid_response_raises_invalid_data(self):
+        for data in (
+            [],
+            {"success": True, "rearme": 0},
+            {"success": True, "maximoRearme": False},
+            {"success": True, "maximoRearme": False, "rearme": "unknown"},
+        ):
+            with (
+                self.subTest(data=data),
+                patch.object(Client, "request_json", return_value=data),
+                self.assertRaises(InvalidData),
+            ):
+                await self.client.reconnect_icp()
+
+    async def test_reconnect_invalid_json_raises_invalid_data(self):
+        with (
+            patch.object(
+                Client, "request_json", side_effect=ValueError("invalid json")
+            ),
+            self.assertRaises(InvalidData),
+        ):
+            await self.client.reconnect_icp()
 
 
 def historical_payload(date: str, hours: int) -> bytes:
@@ -210,6 +273,13 @@ class TestCliHelpers(unittest.TestCase):
 
 
 class TestMockClient(unittest.IsolatedAsyncioTestCase):
+    async def test_reconnect_icp(self):
+        client = MockClient(None, "x", "y")
+
+        self.assertEqual(
+            await client.reconnect_icp(), ICPReconnectResult(True, False, 0)
+        )
+
     async def test_login_sets_contract_and_session(self):
         client = MockClient(None, "x", "y", contract="123456789")
 
