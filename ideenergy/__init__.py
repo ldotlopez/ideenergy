@@ -32,6 +32,7 @@ from .types import (
     HistoricalConsumption,
     HistoricalGeneration,
     HistoricalPowerDemand,
+    ICPReconnectResult,
     Measure,
     PeriodValue,
 )
@@ -51,6 +52,7 @@ __all__ = [
     "HistoricalConsumption",
     "HistoricalGeneration",
     "HistoricalPowerDemand",
+    "ICPReconnectResult",
     "InvalidContractError",
     "InvalidData",
     "Measure",

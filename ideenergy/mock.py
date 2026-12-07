@@ -30,6 +30,7 @@ from .types import HistoricalPowerDemand  # noqa: F401
 from .types import (
     ConsumptionForPeriod,
     HistoricalConsumption,
+    ICPReconnectResult,
     Measure,
 )
 from .tz import LOCAL_TZ
@@ -67,6 +68,10 @@ class MockClient(Client):
     @auth_required
     async def is_icp_ready(self) -> bool:
         return True
+
+    @auth_required
+    async def reconnect_icp(self) -> ICPReconnectResult:
+        return ICPReconnectResult(success=True, max_reached=False, rearme=0)
 
     @auth_required
     async def get_contracts(self) -> dict:

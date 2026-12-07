@@ -38,6 +38,7 @@ from .endpoints import (
     _CONTRACT_SELECTION_ENDPOINT,
     _CONTRACTS_ENDPOINT,
     _GENERATION_PERIOD_ENDPOINT,
+    _ICP_RECONNECT_ENDPOINT,
     _ICP_STATUS_ENDPOINT,
     _KEEP_SESSION,
     _LOGIN_ENDPOINT,
@@ -50,6 +51,7 @@ from .types import (
     HistoricalConsumption,
     HistoricalGeneration,
     HistoricalPowerDemand,
+    ICPReconnectResult,
     InProgressConsumption,
     Measure,
     PeriodValue,
@@ -319,6 +321,36 @@ class Client:
             LOGGER.debug(f"{self}: ICP is NOT ready")
 
         return ret
+
+    @auth_required
+    async def reconnect_icp(self) -> ICPReconnectResult:
+        """Request reconnection of the selected contract's ICP."""
+        try:
+            data = await self.request_json("POST", _ICP_RECONNECT_ENDPOINT, json={})
+        except ValueError as exc:
+            raise InvalidData({"error": str(exc)}) from exc
+
+        if not isinstance(data, dict):
+            raise InvalidData(data)
+
+        success = str(data.get("success", "")).lower() == "true"
+        if not success:
+            LOGGER.error(f"{self}: ICP reconnect failed")
+            raise CommandError(data)
+
+        max_reached = str(data.get("maximoRearme", "")).lower()
+        if max_reached not in ("true", "false"):
+            raise InvalidData(data)
+
+        try:
+            rearme = int(str(data["rearme"]))
+        except (KeyError, ValueError) as exc:
+            raise InvalidData(data) from exc
+
+        LOGGER.debug(f"{self}: ICP reconnect requested")
+        return ICPReconnectResult(
+            success=success, max_reached=max_reached == "true", rearme=rearme
+        )
 
     @auth_required
     async def get_contract_details(self) -> dict[str, Any]:
