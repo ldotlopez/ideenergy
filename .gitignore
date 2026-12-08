@@ -152,3 +152,4 @@ Pipfile.lock
 CLAUDE.local.md
 .claude/settings.local.json
 .vscode
+session-report-*/

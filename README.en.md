@@ -60,6 +60,8 @@ Main options: `--contract`, `--list-contracts`, `--get-measure`, `--get-historic
 > `--trace-http-requests` is for debugging only: it dumps all traffic, **including your password and session cookies**.
 > `--check-auth-validity` runs for hours and logs in repeatedly: don't use it against the real API unless you know what you are doing.
 
+`--check-auth-validity [idle|keepalive|all]` measures how sessions expire: `idle` opens a new session for each wait (`--idle-minutes`) and `keepalive` keeps one open (`--keepalive-interval`, `--keepalive-hours`). It writes `report.md` and `requests.jsonl` into `--report-directory`, with response data redacted; review them before sharing. If a login fails (i.e. two-factor authentication is requested) it stops without retrying.
+
 ## Quickstart
 
 ```python

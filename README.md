@@ -60,6 +60,8 @@ Opciones principales: `--contract`, `--list-contracts`, `--get-measure`, `--get-
 > `--trace-http-requests` es solo para depuración: vuelca todo el tráfico, **incluida tu contraseña y cookies de sesión**.
 > `--check-auth-validity` se ejecuta durante horas y hace logins repetidos: no lo uses contra la API real salvo que sepas lo que haces.
 
+`--check-auth-validity [idle|keepalive|all]` mide cómo caducan las sesiones: `idle` abre una sesión nueva por cada espera (`--idle-minutes`) y `keepalive` mantiene una abierta (`--keepalive-interval`, `--keepalive-hours`). Escribe `report.md` y `requests.jsonl` en `--report-directory`, con los datos de las respuestas ocultos; revísalos antes de compartirlos. Si falla un login (por ejemplo, porque pide doble factor) se detiene sin reintentar.
+
 ## Uso rápido
 
 ```python

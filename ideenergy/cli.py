@@ -23,15 +23,23 @@ import logging
 import os
 import pprint
 import sys
-import time
-from collections.abc import Generator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 
 import aiohttp
 import dotenv
 
 from . import LOCAL_TZ, Client, RequestFailedError, UserExpiredError, tz
+from .session_probe import (
+    ProbeAbortedError,
+    RecordingClient,
+    Report,
+    probe_idle,
+    probe_keepalive,
+)
 
 
 def parse_local_datetime(value: str) -> datetime:
@@ -40,6 +48,17 @@ def parse_local_datetime(value: str) -> datetime:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=LOCAL_TZ)
     return dt
+
+
+def positive_float(value: str) -> float:
+    number = float(value)
+    if not number > 0:
+        raise argparse.ArgumentTypeError(f"must be positive: {value}")
+    return number
+
+
+def minutes_list(value: str) -> list[float]:
+    return [positive_float(x) for x in value.split(",")]
 
 
 def build_arg_parser():
@@ -62,40 +81,92 @@ def build_arg_parser():
 
     parser.add_argument(
         "--check-auth-validity",
-        action="store_true",
-        help="Login and periodically verify how long the auth remains valid",
+        nargs="?",
+        const="all",
+        choices=["idle", "keepalive", "all"],
+        help="Measure how sessions expire and write a report. Runs for hours",
+    )
+    parser.add_argument(
+        "--idle-minutes",
+        type=minutes_list,
+        default=[10, 14, 16, 20, 30],
+        help="Idle waits to try, comma separated (default: 10,14,16,20,30)",
+    )
+    parser.add_argument(
+        "--keepalive-interval",
+        type=positive_float,
+        default=10,
+        help="Minutes between keepalive calls (default: 10)",
+    )
+    parser.add_argument(
+        "--keepalive-hours",
+        type=positive_float,
+        default=6,
+        help="How long to keep the session alive (default: 6)",
+    )
+    parser.add_argument(
+        "--report-directory",
+        type=Path,
+        help="Where to write the report (default: ./session-report-<date>)",
     )
 
     return parser
 
 
-async def probe_auth_validity(client, logger, sleep=asyncio.sleep) -> int:
+async def check_auth_validity(
+    args: argparse.Namespace,
+    username: str,
+    password: str,
+    trace_config: aiohttp.TraceConfig,
+) -> int:
+    directory = args.report_directory or Path(
+        f"session-report-{datetime.now():%Y%m%d-%H%M%S}"
+    )
+    report = Report(directory)
+
+    @asynccontextmanager
+    async def new_client():
+        # A new HTTP session each time: cookies must not be shared
+        async with aiohttp.ClientSession(trace_configs=[trace_config]) as session:
+            yield RecordingClient(
+                session,
+                username,
+                password,
+                contract=args.contract,
+                session_auto_refresh=False,
+                on_exchange=report.add_exchange,
+            )
+
+    probes = {
+        "idle": partial(probe_idle, new_client, report, args.idle_minutes),
+        "keepalive": partial(
+            probe_keepalive,
+            new_client,
+            report,
+            args.keepalive_interval,
+            args.keepalive_hours,
+        ),
+    }
+    selected = (
+        list(probes)
+        if args.check_auth_validity == "all"
+        else [args.check_auth_validity]
+    )
+
     try:
-        await client.login()
-    except Exception as exc:
-        logger.exception(f"{client}: initial auth check failed: {exc}")
+        for name in selected:
+            await probes[name]()
+        report.status = "completed"
+        return 0
+
+    except ProbeAbortedError as e:
+        report.status = f"aborted: {e}"
+        print(f"Aborted: {e}", file=sys.stderr)
         return 1
 
-    def wait_g() -> Generator[int]:
-        yield from (0, 5, 10, 20, 30)
-        while True:
-            yield 30
-
-    start = time.monotonic()
-    for wait_minutes in wait_g():
-        checkpoint = round((time.monotonic() - start) / 60)
-        logger.info(f"{client}: waiting {wait_minutes} minutes")
-        await sleep(wait_minutes * 60)
-
-        try:
-            await client.get_historical_consumption()
-        except Exception:
-            logger.exception(f"{client}: auth failed after {checkpoint} minutes")
-            return 1
-
-        logger.info(f"{client}: auth valid after {checkpoint} minutes")
-
-    return 0
+    finally:
+        report.save()
+        print(f"Report: {report.report_path}")
 
 
 async def amain():
@@ -175,17 +246,16 @@ async def amain():
         parser.print_help()
         return 1
 
+    if args.check_auth_validity:
+        return await check_auth_validity(args, username, password, trace_config)
+
     async with aiohttp.ClientSession(trace_configs=[trace_config]) as session:
         client = Client(
             username=username,
             password=password,
             session=session,
             logger=logger,
-            session_auto_refresh=not args.check_auth_validity,
         )
-
-        if args.check_auth_validity:
-            return await probe_auth_validity(client, logger)
 
         try:
             if data := await get_requested_data():
