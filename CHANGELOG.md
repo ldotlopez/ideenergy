@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- CLI: `--check-auth-validity` now measures idle and keepalive session expiry
+  and writes a report
+  ([#81](https://github.com/ldotlopez/ideenergy/issues/81)).
+
 ## 3.0.0a1 (2026-12-03)
 
 First 3.x pre-release. Changes are listed against 2.0.0, the last final release.

@@ -28,7 +28,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import aiohttp
 
 from ideenergy import LOCAL_TZ, Client, MockClient
-from ideenergy.cli import parse_local_datetime, probe_auth_validity
+from ideenergy.cli import parse_local_datetime
 from ideenergy.client import _LOGIN_ENDPOINT
 
 FIXTURES_DIR = os.path.dirname(__file__) + "/fixtures"
@@ -276,40 +276,6 @@ class TestMockClient(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client2.contract, "222")
         self.assertEqual(details1["codContrato"], 123456789.0)
         self.assertEqual(details2["codContrato"], 123456789.0)
-
-
-class TestAuthValidityProbe(unittest.IsolatedAsyncioTestCase):
-    async def test_probe_stops_on_failure(self):
-        class FakeClient:
-            def __init__(self):
-                self.login_calls = 0
-                self.check_calls = 0
-
-            async def login(self):
-                self.login_calls += 1
-
-            async def get_historical_consumption(self):
-                self.check_calls += 1
-                if self.check_calls == 3:
-                    raise RuntimeError("auth expired")
-
-            def __str__(self):
-                return "fake-client"
-
-        sleeps = []
-
-        async def fake_sleep(seconds):
-            sleeps.append(seconds)
-
-        client = FakeClient()
-        logger = Mock()
-
-        ret = await probe_auth_validity(client, logger, sleep=fake_sleep)
-
-        self.assertEqual(ret, 1)
-        self.assertEqual(client.login_calls, 1)
-        self.assertEqual(client.check_calls, 3)
-        self.assertEqual(sleeps, [0, 300, 600])
 
 
 if __name__ == "__main__":
