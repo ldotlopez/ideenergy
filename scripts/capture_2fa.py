@@ -13,6 +13,7 @@ Steps, see docs/2fa-flow.md:
 
     login --payload legacy   the library's 10-value login (expected: HTTP 500?)
     login --payload web      the web's 12-value login (expected: userExpired)
+    login --payload token    remembered login with the saved uCcr
     send                     login with num: asks i-DE to send the SMS
     verify CODE              usuarioNew/activarUsuarioCaducado/
     finish                   login with the num returned by verify
@@ -165,6 +166,20 @@ class Capture:
         u, p = self.creds.username, self.creds.password
         if kind == "legacy":
             return [u, p, "", *SYS_INFO, "0", "", "s", ""]
+        if kind == "token":
+            # Remembered login, as the web does it: password "00000000", uCcr
+            return [
+                u,
+                "00000000",
+                None,
+                *SYS_INFO,
+                "0",
+                self.load_state()["uCcr"],
+                "s",
+                None,
+                None,
+                num,
+            ]
         return [u, p, None, *SYS_INFO, "0", "", "s", None, None, num]
 
     async def login(
@@ -179,6 +194,11 @@ class Capture:
             self.payload(kind, num),
         )
         summarize(step, status, body)
+        if isinstance(body, dict) and body.get("uCcr"):
+            previous = self.load_state().get("uCcr")
+            changed = None if previous is None else body["uCcr"] != previous
+            print(f"{step}: uCcr received, changed from the saved one: {changed}")
+            self.update_state(uCcr=body["uCcr"], **{f"{step}_uCcr_changed": changed})
         if isinstance(body, dict):
             found = {k: body[k] for k in ("num", "sol", "userTfno") if k in body}
             if found:
@@ -224,7 +244,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--base", choices=sorted(BASES), default="consumidores")
     sub = parser.add_subparsers(dest="step", required=True)
     login = sub.add_parser("login")
-    login.add_argument("--payload", choices=["legacy", "web"], required=True)
+    login.add_argument("--payload", choices=["legacy", "web", "token"], required=True)
     sub.add_parser("send")
     verify = sub.add_parser("verify")
     verify.add_argument("code")

@@ -99,10 +99,24 @@ belong to sign-up activation, not to the login.
 ## Remembered login (`uCcr`)
 
 **Read in the web code:** with "remember me" on, a successful login returns a
-non-empty `uCcr`. The web keeps it 30 days and logs in later with password
-`"00000000"` and `uCcr` at position 7. **Not known** whether such a login skips
-or resets the two-factor check, or whether it counts as a login for i-DE's rule.
-The library already sends "remember me" and ignores `uCcr`.
+non-empty `uCcr`. The web keeps it 30 days (a client-side cache), replaces it
+with the one each successful login returns, and drops it when a login returns
+it empty. It logs in with password `"00000000"` and `uCcr` at position 7. If
+such a login answers `userExpired`, the web opens the same SMS dialog, so the
+token is not designed to skip two-factor authentication.
+
+**Confirmed** (2026-12-11, 1 login about 1 h after the two-factor capture, with
+a fresh cookie jar: only the anonymous cookies of `GET https://www.i-de.es`):
+
+- The login with `"00000000"` and the `uCcr` from the capture's final login
+  answered HTTP 200, `success: "true"`, and a keepalive afterwards reported a
+  live session.
+- It returned the **same** `uCcr` (140 characters): it does not rotate on
+  every login.
+
+**Not known:** its real lifetime on the server, whether a password change or a
+logout revokes it, whether a token login counts for i-DE's login limits, and
+whether it makes two-factor requests less frequent.
 
 ## Verification
 
@@ -110,7 +124,7 @@ The flow above was exercised end to end on 2026-12-11 with
 `scripts/capture_2fa.py`; see the capture log below. Statements in the earlier
 sections marked "Read in the web code" that the log confirms: the 12-value
 payload, the `userExpired` response, the send step, the code check and the
-final login. The `uCcr` login is still unverified.
+final login. The `uCcr` login was verified separately (see "Remembered login").
 
 ## Capture log (2026-12-11, one account with two-factor pending)
 
@@ -179,8 +193,8 @@ Base `/consumidores/rest/`, library headers (iOS app), raw log kept locally in
    username, so perhaps not).
 3. How long the `num` from steps 3 and 4 stays valid (in this capture: about
    2 minutes between send and verify, seconds between verify and finish).
-4. Whether a login with `uCcr` (password `"00000000"`, `uCcr` at position 7)
-   avoids future two-factor requests.
+4. Whether a login with `uCcr` makes two-factor requests less frequent (it
+   works and does not rotate: see "Remembered login").
 
 ## Library API (ideenergy)
 
