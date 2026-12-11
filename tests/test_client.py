@@ -544,5 +544,44 @@ class TestMockClient(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(details2["codContrato"], 123456789.0)
 
 
+class TestKeepaliveResponse(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.client = Client(None, "x", "y")
+        self.client.request_json = AsyncMock()
+
+    async def keepalive(self, response, warns=True):
+        self.client.request_json.return_value = response
+        if not warns:
+            with self.assertNoLogs("ideenergy.client", "WARNING"):
+                await self.client.keepalive()
+            return None
+
+        with self.assertLogs("ideenergy.client", "WARNING") as logs:
+            await self.client.keepalive()
+        return logs
+
+    async def test_expected_responses_do_not_warn(self):
+        await self.keepalive({"usSes": "1", "total": "900", "aviso": "15"}, False)
+        await self.keepalive({"usSes": ""}, False)
+        # New fields are harmless
+        await self.keepalive({"usSes": "1", "new": 1}, False)
+
+    async def test_wrong_type_warns_and_does_not_count_as_alive(self):
+        logs = await self.keepalive({"usSes": 12345678})
+
+        self.assertIn("usSes", logs.output[0])
+        self.assertIn("/issues", logs.output[0])
+        self.assertNotIn("12345678", logs.output[0])
+        self.assertIsNone(self.client._last_activity_ts)
+
+    async def test_missing_field_warns(self):
+        logs = await self.keepalive({"total": "900"})
+
+        self.assertIn("usSes", logs.output[0])
+
+    async def test_unexpected_body_warns(self):
+        await self.keepalive(["not", "an", "object"])
+
+
 if __name__ == "__main__":
     unittest.main()

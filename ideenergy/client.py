@@ -30,7 +30,7 @@ from typing import Any, Concatenate, ParamSpec, TypeVar
 
 import aiohttp
 
-from . import parsers
+from . import parsers, spec
 from .endpoints import (
     _BASE_URL,
     _CONSUMPTION_IN_PROGRESS_ENDPOINT,
@@ -116,6 +116,33 @@ def auth_required(
         return ret
 
     return _wrap
+
+
+_ISSUES_URL = "https://github.com/ldotlopez/ideenergy/issues"
+
+
+def _warn_unexpected(method: str, url: str, data: Any) -> None:
+    """Warn when a response does not match the spec, so that it gets reported.
+
+    Unknown fields are not reported: new fields are harmless.
+    """
+    endpoint = spec.find_spec(method, url)
+    if endpoint is None:
+        return
+
+    findings = [
+        x for x in spec.validate(data, endpoint.response) if x.kind != "unknown"
+    ]
+    if findings:
+        # Findings carry paths and type names, never values
+        details = "; ".join(
+            f"{x.path or '<root>'}: {x.kind}" + (f" ({x.detail})" if x.detail else "")
+            for x in findings
+        )
+        LOGGER.warning(
+            f"Unexpected response from the {endpoint.name} endpoint ({details}). "
+            f"Please report it at {_ISSUES_URL}"
+        )
 
 
 class Client:
@@ -326,6 +353,7 @@ class Client:
     async def keepalive(self) -> dict:
         """Raw keepalive request. Updates the session clock from the answer."""
         ret = await self.request_json("POST", _KEEP_SESSION)
+        _warn_unexpected("POST", _KEEP_SESSION, ret)
         usses = ret.get("usSes") if isinstance(ret, dict) else None
 
         if isinstance(usses, str) and usses:
