@@ -311,7 +311,7 @@ class _Session:
 
     async def keepalive(self) -> str:
         async def fn() -> str:
-            response = await self.client.renew_session()
+            response = await self.client.keepalive()
             try:
                 self.announced_minutes = int(response["total"]) / 60
             except (KeyError, TypeError, ValueError):

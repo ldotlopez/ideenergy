@@ -56,12 +56,15 @@ class MockClient(Client):
     #
 
     async def login(self) -> None:
-        self._login_ts = datetime.now()
+        self._last_activity_ts = datetime.now()
+        self._session_doubtful = False
 
         if self._contract:
             await self.select_contract(self._contract)
 
-    async def renew_session(self) -> dict:
+    async def keepalive(self) -> dict:
+        self._last_activity_ts = datetime.now()
+        self._session_doubtful = False
         return {"total": "900", "usSes": "12345678901X12", "aviso": "15"}
 
     @auth_required

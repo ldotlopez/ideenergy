@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import json
 import logging
@@ -98,11 +99,21 @@ def auth_required(
 ) -> Callable[Concatenate[C, P], Awaitable[R]]:
     @functools.wraps(fn)
     async def _wrap(client: C, *args: P.args, **kwargs: P.kwargs) -> R:
-        if client._session_auto_refresh is True and client.is_logged is False:
-            await client.login()
+        if client._session_auto_refresh and client._needs_refresh():
+            async with client._session_lock:
+                # Re-check: another task may have refreshed while we waited
+                if client._needs_refresh():
+                    await client._refresh_session()
 
-        # await client.renew_session()
-        return await fn(client, *args, **kwargs)
+        try:
+            ret = await fn(client, *args, **kwargs)
+        except ClientError:
+            client._session_doubtful = True
+            raise
+
+        client._last_activity_ts = datetime.now()
+        client._session_doubtful = False
+        return ret
 
     return _wrap
 
@@ -167,7 +178,9 @@ class Client:
         self._session_timeout = timedelta(seconds=session_timeout.total_seconds() * 0.9)
         self._session_auto_refresh = session_auto_refresh
 
-        self._login_ts: datetime | None = None
+        self._last_activity_ts: datetime | None = None
+        self._session_doubtful = False
+        self._session_lock = asyncio.Lock()
 
     def __str__(self) -> str:
         return f"{self.username}" + (f"/{self.contract}" if self.contract else "")
@@ -197,11 +210,16 @@ class Client:
 
     @property
     def is_logged(self) -> bool:
-        if not self._login_ts:
-            return False
+        return not self._expired_by_clock() and not self._session_doubtful
 
-        delta = datetime.now() - self._login_ts
-        return delta < self.session_timeout
+    def _expired_by_clock(self) -> bool:
+        if not self._last_activity_ts:
+            return True
+
+        return datetime.now() - self._last_activity_ts >= self.session_timeout
+
+    def _needs_refresh(self) -> bool:
+        return self._expired_by_clock() or self._session_doubtful
 
     @property
     def session_timeout(self) -> timedelta:
@@ -294,7 +312,8 @@ class Client:
             LOGGER.error(f"{self}: auth failed, no success")
             raise CommandError(data)
 
-        self._login_ts = datetime.now()
+        self._last_activity_ts = datetime.now()
+        self._session_doubtful = False
         LOGGER.debug(f"{self}: succesfully authenticaded")
 
         if self._contract:
@@ -304,11 +323,37 @@ class Client:
     #     sess_info = await self.renew_session()
     #     return bool(sess_info.get("usSes"))
 
-    async def renew_session(self) -> dict:
+    async def keepalive(self) -> dict:
+        """Raw keepalive request. Updates the session clock from the answer."""
         ret = await self.request_json("POST", _KEEP_SESSION)
-        LOGGER.debug(f"{self}: session renewed")
+        usses = ret.get("usSes") if isinstance(ret, dict) else None
+
+        if isinstance(usses, str) and usses:
+            self._last_activity_ts = datetime.now()
+            self._session_doubtful = False
+        elif usses == "":
+            self._last_activity_ts = None
 
         return ret
+
+    async def _refresh_session(self) -> None:
+        """Keep the session alive or log in again. The caller holds the lock."""
+        if self._expired_by_clock():
+            await self.login()
+            return
+
+        data = await self.keepalive()
+        usses = data.get("usSes") if isinstance(data, dict) else None
+        if not isinstance(usses, str) or not usses:
+            LOGGER.debug(f"{self}: session is gone, logging in again")
+            await self.login()
+            return
+
+        LOGGER.debug(f"{self}: session renewed")
+
+    async def renew_session(self) -> None:
+        async with self._session_lock:
+            await self._refresh_session()
 
     @auth_required
     async def is_icp_ready(self) -> bool:

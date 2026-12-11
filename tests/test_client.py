@@ -29,7 +29,12 @@ import aiohttp
 
 from ideenergy import LOCAL_TZ, Client, MockClient
 from ideenergy.cli import parse_local_datetime
-from ideenergy.client import _LOGIN_ENDPOINT
+from ideenergy.client import (
+    _KEEP_SESSION,
+    _LOGIN_ENDPOINT,
+    InvalidData,
+    RequestFailedError,
+)
 
 FIXTURES_DIR = os.path.dirname(__file__) + "/fixtures"
 
@@ -46,6 +51,7 @@ class TestClient(unittest.IsolatedAsyncioTestCase):
             hour=0, minute=0, second=0, microsecond=0
         )
         self.start = self.end - timedelta(days=7)
+        self.client._last_activity_ts = datetime.now()
 
     async def test_login_ok(self):
         with patch(
@@ -59,8 +65,7 @@ class TestClient(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fn.await_args_list[0].args, ("GET", "https://www.i-de.es"))
         self.assertEqual(fn.await_args_list[1].args, ("POST", _LOGIN_ENDPOINT))
 
-    @patch("ideenergy.Client.is_logged", return_value=True)
-    async def test_historical_consumption(self, _):
+    async def test_historical_consumption(self):
         with patch(
             "ideenergy.Client.request_bytes",
             new_class=AsyncMock,
@@ -69,8 +74,7 @@ class TestClient(unittest.IsolatedAsyncioTestCase):
             ret = await self.client.get_historical_consumption(self.start, self.end)
             self.assertEqual(ret.total, 48867.0)
 
-    @patch("ideenergy.Client.is_logged", return_value=True)
-    async def test_historical_generation(self, _):
+    async def test_historical_generation(self):
         with patch(
             "ideenergy.Client.request_bytes",
             new_class=AsyncMock,
@@ -89,8 +93,7 @@ class TestClient(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(ret.periods[25].value, 0.0)
 
-    @patch("ideenergy.Client.is_logged", return_value=True)
-    async def test_historical_power_demand(self, _):
+    async def test_historical_power_demand(self):
         with patch(
             "ideenergy.Client.request_bytes",
             new_class=AsyncMock,
@@ -126,9 +129,7 @@ def historical_payload(date: str, hours: int) -> bytes:
 class TestAwareRange(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.client = Client(None, "x", "y")
-        patcher = patch("ideenergy.Client.is_logged", return_value=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.client._last_activity_ts = datetime.now()
 
     async def test_naive_range_rejected_without_requests(self):
         naive = datetime(2026, 1, 1)
@@ -196,6 +197,271 @@ class TestAwareRange(unittest.IsolatedAsyncioTestCase):
                 start + timedelta(hours=3), start
             )
         self.assertEqual(len(ret.periods), 3)
+
+
+class TestSession(unittest.IsolatedAsyncioTestCase):
+    ICP = {"icp": "trueConectado"}
+    ALIVE = {"total": "900", "usSes": "1", "aviso": "15"}
+    GONE = {"usSes": ""}
+
+    def make(self, **kwargs):
+        client = Client(None, "x", "y", **kwargs)
+        client.login = AsyncMock(side_effect=self._login(client))
+        client.keepalive = AsyncMock(return_value=self.ALIVE)
+        client.request_json = AsyncMock(return_value=self.ICP)
+        return client
+
+    @staticmethod
+    def _login(client):
+        async def login():
+            client._last_activity_ts = datetime.now()
+            client._session_doubtful = False
+
+        return login
+
+    def expire(self, client):
+        client._last_activity_ts = datetime.now() - timedelta(hours=1)
+
+    def fresh(self, client):
+        client._last_activity_ts = datetime.now() - timedelta(minutes=5)
+
+    async def test_live_session_does_nothing(self):
+        client = self.make()
+        self.fresh(client)
+        before = client._last_activity_ts
+
+        await client.is_icp_ready()
+
+        client.login.assert_not_awaited()
+        client.keepalive.assert_not_awaited()
+        self.assertGreater(client._last_activity_ts, before)
+
+    async def test_expired_by_clock_logs_in_once(self):
+        client = self.make()
+        self.expire(client)
+
+        await client.is_icp_ready()
+
+        client.login.assert_awaited_once()
+        client.keepalive.assert_not_awaited()
+
+    async def test_no_activity_logs_in(self):
+        client = self.make()
+
+        await client.is_icp_ready()
+
+        client.login.assert_awaited_once()
+
+    async def test_doubtful_uses_keepalive(self):
+        client = self.make()
+        self.fresh(client)
+        client._session_doubtful = True
+
+        await client.is_icp_ready()
+
+        client.keepalive.assert_awaited_once()
+        client.login.assert_not_awaited()
+
+    async def test_doubtful_with_empty_usses_logs_in(self):
+        client = self.make()
+        self.fresh(client)
+        client._session_doubtful = True
+        client.keepalive.return_value = self.GONE
+
+        await client.is_icp_ready()
+
+        client.keepalive.assert_awaited_once()
+        client.login.assert_awaited_once()
+
+    async def test_keepalive_error_propagates_without_login(self):
+        client = self.make()
+        self.fresh(client)
+        client._session_doubtful = True
+        client.keepalive.side_effect = RequestFailedError(Mock(status=500))
+
+        with self.assertRaises(RequestFailedError):
+            await client.is_icp_ready()
+
+        client.login.assert_not_awaited()
+
+    async def test_client_error_marks_session_doubtful(self):
+        client = self.make()
+        self.fresh(client)
+        client.request_json.side_effect = InvalidData({})
+
+        with self.assertRaises(InvalidData):
+            await client.is_icp_ready()
+
+        self.assertTrue(client._session_doubtful)
+        self.assertFalse(client.is_logged)
+
+    async def test_other_errors_do_not_mark_doubtful(self):
+        client = self.make()
+        self.fresh(client)
+        client.request_json.side_effect = ValueError()
+
+        with self.assertRaises(ValueError):
+            await client.is_icp_ready()
+
+        self.assertFalse(client._session_doubtful)
+
+    async def test_no_auto_refresh_never_refreshes(self):
+        client = self.make(session_auto_refresh=False)
+        self.expire(client)
+        client._session_doubtful = True
+
+        await client.is_icp_ready()
+
+        client.login.assert_not_awaited()
+        client.keepalive.assert_not_awaited()
+
+    async def test_concurrent_calls_share_one_login(self):
+        client = self.make()
+        self.expire(client)
+
+        async def slow_login():
+            await asyncio.sleep(0.01)
+            await self._login(client)()
+
+        client.login.side_effect = slow_login
+
+        await asyncio.gather(client.is_icp_ready(), client.is_icp_ready())
+
+        client.login.assert_awaited_once()
+
+    async def test_login_with_contract_does_not_deadlock(self):
+        client = Client(None, "x", "y", contract="123")
+        client.request_bytes = AsyncMock(return_value=b"")
+
+        async def request_json(method, url, **kwargs):
+            if url == _LOGIN_ENDPOINT:
+                return {"success": "true"}
+            return {"success": True}
+
+        client.request_json = AsyncMock(side_effect=request_json)
+
+        await asyncio.wait_for(client.is_icp_ready(), timeout=2)
+
+        self.assertTrue(client.is_logged)
+        self.assertEqual(client.contract, "123")
+
+    async def test_renew_session_alive_only_keepalive(self):
+        client = self.make()
+        self.fresh(client)
+
+        self.assertIsNone(await client.renew_session())
+
+        client.keepalive.assert_awaited_once()
+        client.login.assert_not_awaited()
+
+    async def test_renew_session_expired_logs_in(self):
+        client = self.make()
+        self.expire(client)
+
+        await client.renew_session()
+
+        client.login.assert_awaited_once()
+        client.keepalive.assert_not_awaited()
+
+    async def test_renew_session_empty_usses_logs_in(self):
+        client = self.make()
+        self.fresh(client)
+        client.keepalive.return_value = self.GONE
+
+        await client.renew_session()
+
+        client.login.assert_awaited_once()
+
+    async def test_keepalive_updates_clock(self):
+        client = Client(None, "x", "y")
+        client.request_json = AsyncMock(return_value=self.ALIVE)
+        client._session_doubtful = True
+
+        self.assertEqual(await client.keepalive(), self.ALIVE)
+
+        self.assertTrue(client.is_logged)
+
+    async def test_keepalive_empty_usses_clears_clock(self):
+        client = Client(None, "x", "y")
+        self.fresh(client)
+        client.request_json = AsyncMock(return_value=self.GONE)
+
+        self.assertEqual(await client.keepalive(), self.GONE)
+
+        self.assertIsNone(client._last_activity_ts)
+        self.assertFalse(client.is_logged)
+
+    async def test_success_clears_doubtful_without_auto_refresh(self):
+        client = self.make(session_auto_refresh=False)
+        self.fresh(client)
+        client.request_json.side_effect = InvalidData({})
+        with self.assertRaises(InvalidData):
+            await client.is_icp_ready()
+        self.assertTrue(client._session_doubtful)
+
+        client.request_json.side_effect = None
+        client.request_json.return_value = self.ICP
+        await client.is_icp_ready()
+
+        self.assertTrue(client.is_logged)
+
+    async def test_real_keepalive_sent_once_for_doubtful_session(self):
+        client = Client(None, "x", "y")
+        client.login = AsyncMock()
+        client.request_json = AsyncMock(
+            side_effect=lambda method, url, **kw: (
+                self.ALIVE if url == _KEEP_SESSION else self.ICP
+            )
+        )
+        self.fresh(client)
+        client._session_doubtful = True
+
+        await client.is_icp_ready()
+        await client.is_icp_ready()
+
+        urls = [c.args[1] for c in client.request_json.await_args_list]
+        self.assertEqual(urls.count(_KEEP_SESSION), 1)
+        client.login.assert_not_awaited()
+
+    async def test_renew_session_error_propagates_without_login(self):
+        client = self.make()
+        self.fresh(client)
+        client.keepalive.side_effect = RequestFailedError(Mock(status=500))
+
+        with self.assertRaises(RequestFailedError):
+            await client.renew_session()
+
+        client.login.assert_not_awaited()
+
+    async def test_renew_session_without_auto_refresh(self):
+        client = self.make(session_auto_refresh=False)
+        self.fresh(client)
+        await client.renew_session()
+        client.keepalive.assert_awaited_once()
+        client.login.assert_not_awaited()
+
+        self.expire(client)
+        await client.renew_session()
+        client.login.assert_awaited_once()
+
+        self.fresh(client)
+        client.keepalive.return_value = self.GONE
+        await client.renew_session()
+        self.assertEqual(client.login.await_count, 2)
+
+    async def test_nested_auth_required_logs_in_once(self):
+        client = self.make()
+        self.expire(client)
+        client.request_json = AsyncMock(
+            side_effect=[
+                json.loads(read_fixture("historical-power-demand-limits")),
+                json.loads(read_fixture("historical-power-demand")),
+            ]
+        )
+
+        await asyncio.wait_for(client.get_historical_power_demand(), timeout=2)
+
+        client.login.assert_awaited_once()
 
 
 class TestCliHelpers(unittest.TestCase):
