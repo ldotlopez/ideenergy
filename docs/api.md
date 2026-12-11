@@ -179,7 +179,9 @@ No parameters, no body.
 {"total": "900", "usSes": "<id>", "aviso": "15"}
 ```
 
-Passed through. The library reads no field; only `session_probe` reads `usSes`.
+Passed through. The client reads `usSes` (whether the session is alive) and
+`total` (on a live session it warns if it differs from the library's default
+session timeout, 900 s).
 
 ### `GET cto/listaCtos/`
 

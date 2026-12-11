@@ -359,10 +359,26 @@ class Client:
         if isinstance(usses, str) and usses:
             self._last_activity_ts = datetime.now()
             self._session_doubtful = False
+            self._check_announced_lifetime(ret)
         elif usses == "":
             self._last_activity_ts = None
 
         return ret
+
+    def _check_announced_lifetime(self, ret) -> None:
+        if not isinstance(ret, dict) or "total" not in ret:
+            return
+        try:
+            announced = int(ret["total"])
+        except (TypeError, ValueError):
+            return
+
+        if announced != SESSION_TIMEOUT:
+            LOGGER.warning(
+                f"The server announces a session lifetime of {announced} s while "
+                f"the library assumes {SESSION_TIMEOUT} s. "
+                f"Please report it at {_ISSUES_URL}"
+            )
 
     async def _refresh_session(self) -> None:
         """Keep the session alive or log in again. The caller holds the lock."""
