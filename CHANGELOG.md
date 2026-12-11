@@ -8,6 +8,11 @@
   and writes a report
   ([#81](https://github.com/ldotlopez/ideenergy/issues/81)).
 
+### Added
+
+- CLI: `--check-spec` checks the live API against the spec in
+  `ideenergy/spec.py` and writes a report. `docs/api.md` describes the API.
+
 ## 3.0.0a1 (2026-12-03)
 
 First 3.x pre-release. Changes are listed against 2.0.0, the last final release.

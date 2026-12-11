@@ -62,6 +62,8 @@ Opciones principales: `--contract`, `--list-contracts`, `--get-measure`, `--get-
 
 `--check-auth-validity [idle|keepalive|all]` mide cómo caducan las sesiones: `idle` abre una sesión nueva por cada espera (`--idle-minutes`) y `keepalive` mantiene una abierta (`--keepalive-interval`, `--keepalive-hours`). Escribe `report.md` y `requests.jsonl` en `--report-directory`, con los datos de las respuestas ocultos; revísalos antes de compartirlos. Si falla un login (por ejemplo, porque pide doble factor) se detiene sin reintentar.
 
+`--check-spec` comprueba la API real contra la especificación (`ideenergy/spec.py`, explicada en `docs/api.md`): un solo login y cada endpoint una vez, con `--request-delay` segundos de espera entre peticiones (15 por defecto). Los endpoints que contactan con el contador solo se comprueban con `--include-meter`. Escribe `report.md` en `--report-directory` con los campos que faltan, cambian de tipo o son nuevos, sin valores. Lánzalo a mano antes de cada versión.
+
 ## Uso rápido
 
 ```python

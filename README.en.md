@@ -57,6 +57,8 @@ Main options: `--contract`, `--list-contracts`, `--get-measure`, `--get-historic
 `--get-historical-generation`, `--get-historical-power-demand`, `--get-in-progress-consumption`,
 `--start` / `--end` (ISO 8601, Madrid time unless an offset is given; last 7 days by default). `-u/--username` and `-p/--password` are also accepted.
 
+`--check-spec` checks the live API against the spec (`ideenergy/spec.py`, explained in `docs/api.md`): one login and each endpoint once, waiting `--request-delay` seconds between requests (15 by default). Endpoints that contact the meter are only checked with `--include-meter`. It writes `report.md` to `--report-directory` with missing, retyped and new fields, never values. Run it by hand before each release.
+
 > `--trace-http-requests` is for debugging only: it dumps all traffic, **including your password and session cookies**.
 > `--check-auth-validity` runs for hours and logs in repeatedly: don't use it against the real API unless you know what you are doing.
 

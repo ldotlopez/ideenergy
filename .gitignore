@@ -153,3 +153,4 @@ CLAUDE.local.md
 .claude/settings.local.json
 .vscode
 session-report-*/
+spec-report-*/
