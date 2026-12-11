@@ -61,7 +61,7 @@ Measured on 2026-12-11 with `--check-auth-validity all` (one run, 2 logins).
 | The keepalive extends the session by 13.5 to 15 minutes | Observed |
 | A dead session answers data requests (`cto/listaCtos/`) with **HTTP 500** and the body `"server error"`, not 401 or 403. It looks like any other server error: only the keepalive tells them apart | Observed |
 | Calls every 3 minutes were answered with HTTP 200 for about 6 hours (bodies not checked) | Observed |
-| The meaning of `aviso` (15) | Unknown |
+| `aviso` (15) is for the web UI: how long before expiry to warn the user that the session is about to end. Unit unknown | Suspected |
 | There is no absolute maximum session lifetime | Suspected, not measured |
 
 From the code: `renew_session()` does not inspect `usSes` and does not update the
