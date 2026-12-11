@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 3.0.0a3 (2026-12-11)
+
+Two-factor (SMS) authentication and the long-lived user token, from a capture of
+the live flow (`docs/2fa-flow.md`, #87).
 
 ### Changed
 
