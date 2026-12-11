@@ -129,7 +129,7 @@ final login. The `uCcr` login was verified separately (see "Remembered login").
 ## Capture log (2026-12-11, one account with two-factor pending)
 
 Base `/consumidores/rest/`, library headers (iOS app), raw log kept locally in
-`twofa-capture-20261211/` (not committed).
+`traces/twofa-capture-20261211/` (not committed).
 
 1. **16:58 UTC, `login --payload legacy`** (the library's 10 values): HTTP 500,
    `Content-Type: text/plain;charset=ISO-8859-1`, body `server error`

@@ -155,5 +155,5 @@ CLAUDE.local.md
 session-report-*/
 spec-report-*/
 
-# 2FA capture (raw exchanges, cookies)
-twofa-capture*/
+# Captures and probe reports (raw exchanges, cookies, tokens)
+traces/

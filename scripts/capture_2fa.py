@@ -240,7 +240,7 @@ def summarize(step: str, status: int, body: Any) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--dir", type=Path, default=Path("twofa-capture"))
+    parser.add_argument("--dir", type=Path, default=Path("traces/twofa-capture"))
     parser.add_argument("--base", choices=sorted(BASES), default="consumidores")
     sub = parser.add_subparsers(dest="step", required=True)
     login = sub.add_parser("login")
