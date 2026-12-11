@@ -4,6 +4,8 @@
 
 ### Changed
 
+- `get_contracts()` selects the client's contract again after listing them:
+  listing the contracts undoes the selection and breaks data requests.
 - CLI: `--check-auth-validity [lifetime|keepalive|all]` measures how long an
   idle session lives, whether requests and the keepalive extend it, and writes
   a report. One login per scenario, with growing waits

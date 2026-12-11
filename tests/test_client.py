@@ -29,7 +29,7 @@ import aiohttp
 
 from ideenergy import LOCAL_TZ, Client, MockClient
 from ideenergy.cli import parse_local_datetime
-from ideenergy.client import _LOGIN_ENDPOINT
+from ideenergy.client import _LOGIN_ENDPOINT, InvalidContractError
 
 FIXTURES_DIR = os.path.dirname(__file__) + "/fixtures"
 
@@ -276,6 +276,39 @@ class TestMockClient(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client2.contract, "222")
         self.assertEqual(details1["codContrato"], 123456789.0)
         self.assertEqual(details2["codContrato"], 123456789.0)
+
+
+class TestContractSelection(unittest.IsolatedAsyncioTestCase):
+    LIST = {"success": True, "contratos": [{"codContrato": "1"}]}
+    SELECTED = {"success": True}
+
+    def client(self, contract):
+        client = Client(None, "x", "y", contract=contract, session_auto_refresh=False)
+        client.request_json = AsyncMock(side_effect=[self.LIST, self.SELECTED])
+        return client
+
+    async def test_listing_restores_the_selection(self):
+        client = self.client("123")
+
+        self.assertEqual(await client.get_contracts(), self.LIST["contratos"])
+
+        urls = [x.args[1] for x in client.request_json.await_args_list]
+        self.assertTrue(urls[0].endswith("/cto/listaCtos/"))
+        self.assertTrue(urls[1].endswith("/cto/seleccion/123"))
+
+    async def test_nothing_to_restore_without_contract(self):
+        client = self.client(None)
+
+        await client.get_contracts()
+
+        self.assertEqual(client.request_json.await_count, 1)
+
+    async def test_failed_restore_raises(self):
+        client = self.client("123")
+        client.request_json.side_effect = [self.LIST, {"success": False}]
+
+        with self.assertRaises(InvalidContractError):
+            await client.get_contracts()
 
 
 if __name__ == "__main__":

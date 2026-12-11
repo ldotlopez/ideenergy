@@ -48,6 +48,9 @@ The same operation can fail either way (see the meter reading).
 | Listing the contracts (`cto/listaCtos/`) after selecting one breaks the session for data: contract details answer 500, consumption and power demand 403. Listing them before selecting works (2026-12-11, 2 failures out of 2, then 1 success with the order changed) | Observed |
 | The cause is that the listing undoes the selection, and selecting again would fix it | Suspected |
 
+Because of that, when a contract is selected, `get_contracts()` selects it again
+after listing them. If selecting fails, it raises the error.
+
 ### Keepalive: `POST loginNew/mantenerSesion/`
 
 Measured on 2026-12-11 with `--check-auth-validity all` (one run, 2 logins).

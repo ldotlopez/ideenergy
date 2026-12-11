@@ -339,6 +339,12 @@ class Client:
             raise CommandError(data)
 
         LOGGER.debug(f"{self}: contract list fetched")
+
+        # Listing the contracts undoes the selection (see docs/api.md): select
+        # it again. If that fails, the error is raised: data requests would fail
+        if self._contract:
+            await self.select_contract(self._contract)
+
         return data["contratos"]
 
     @auth_required
