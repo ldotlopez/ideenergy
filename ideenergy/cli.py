@@ -23,16 +23,24 @@ import logging
 import os
 import pprint
 import sys
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
-from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
 import aiohttp
 import dotenv
 
-from . import LOCAL_TZ, Client, RequestFailedError, UserExpiredError, tz
+from . import (
+    LOCAL_TZ,
+    Client,
+    InvalidTwoFactorCodeError,
+    RequestFailedError,
+    TwoFactorChallenge,
+    TwoFactorRequiredError,
+    UserExpiredError,
+)
 from .session_probe import (
     ProbeAbortedError,
     RecordingClient,
@@ -62,6 +70,17 @@ def build_arg_parser():
     parser = argparse.ArgumentParser()
     parser.add_argument("-u", "--username", required=False)
     parser.add_argument("-p", "--password", required=False)
+    parser.add_argument(
+        "--user-token",
+        help="Log in with this user token instead of the password"
+        " (default: $I_DE_ENERGY_USER_TOKEN)",
+    )
+    parser.add_argument(
+        "--print-user-token",
+        action="store_true",
+        help="Print the user token to stderr at the end, to reuse it with"
+        " --user-token. It is a secret, like the password",
+    )
     # parser.add_argument("--credentials", required=False)
     parser.add_argument("--trace-http-requests", required=False, action="store_true")
     parser.add_argument("--retries", type=int, default=1)
@@ -134,6 +153,47 @@ def build_arg_parser():
     )
 
     return parser
+
+
+async def complete_two_factor(
+    client: Client,
+    challenge: TwoFactorChallenge,
+    prompt: Callable[[str], str] = input,
+    out: Callable[[str], None] = print,
+) -> bool:
+    """Walk the user through the SMS login. True when the client is logged in.
+
+    Nothing is sent without the user asking for it: each SMS and each code
+    check is one explicit answer.
+    """
+    out(f"i-DE asks for a code sent by SMS to {challenge.masked_phone}.")
+    if prompt("Send the SMS now? [y/N] ").strip().lower() not in ("y", "yes"):
+        return False
+
+    challenge = await client.request_two_factor_code(challenge)
+    while True:
+        code = prompt("SMS code (empty to resend, 'q' to quit): ").strip()
+        if code.lower() == "q":
+            return False
+        if not code:
+            challenge = await client.request_two_factor_code(challenge)
+            out("SMS sent again.")
+            continue
+
+        try:
+            await client.submit_two_factor_code(code)
+        except ValueError as e:
+            out(str(e))
+            continue
+        except InvalidTwoFactorCodeError as e:
+            left = e.attempts_left
+            out(f"Wrong code ({'unknown' if left is None else left} attempts left).")
+            if left == 0:
+                return False
+            continue
+
+        out("Two-factor authentication completed.")
+        return True
 
 
 async def check_auth_validity(
@@ -296,9 +356,10 @@ async def amain():
     args = parser.parse_args()
     username = args.username or os.environ.get("I_DE_ENERGY_USERNAME", "")
     password = args.password or os.environ.get("I_DE_ENERGY_PASSWORD", "")
+    user_token = args.user_token or os.environ.get("I_DE_ENERGY_USER_TOKEN", "")
 
-    if not username or not password:
-        print("Missing username or password", file=sys.stderr)
+    if not username or not (password or user_token):
+        print("Missing username, or password or user token", file=sys.stderr)
         return 1
 
     trace_config = aiohttp.TraceConfig()
@@ -324,6 +385,12 @@ async def amain():
         parser.print_help()
         return 1
 
+    if (args.check_spec or args.check_auth_validity) and not password:
+        print(
+            "--check-spec and --check-auth-validity need the password", file=sys.stderr
+        )
+        return 1
+
     if args.check_spec:
         return await check_spec(args, username, password, trace_config)
 
@@ -333,13 +400,27 @@ async def amain():
     async with aiohttp.ClientSession(trace_configs=[trace_config]) as session:
         client = Client(
             username=username,
-            password=password,
+            password=password or None,
             session=session,
             logger=logger,
+            user_token=user_token or None,
         )
 
         try:
-            if data := await get_requested_data():
+            try:
+                data = await get_requested_data()
+            except TwoFactorRequiredError as e:
+                if not sys.stdin.isatty():
+                    print(
+                        f"{e}: run it from a terminal to enter the SMS code",
+                        file=sys.stderr,
+                    )
+                    return 1
+                if not await complete_two_factor(client, e.challenge):
+                    return 1
+                data = await get_requested_data()
+
+            if data:
                 print(pprint.pformat(data))
                 return 0
             else:
@@ -353,6 +434,10 @@ async def amain():
         except UserExpiredError as e:
             print(f"User expired, renew auth code via web: {e}", file=sys.stderr)
             return 1
+
+        finally:
+            if args.print_user_token:
+                print(f"User token: {client.user_token or '(none)'}", file=sys.stderr)
 
 
 async def on_request_start(

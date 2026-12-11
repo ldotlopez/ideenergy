@@ -22,7 +22,10 @@ from .client import (
     CommandError,
     InvalidContractError,
     InvalidData,
+    InvalidTwoFactorCodeError,
     RequestFailedError,
+    TwoFactorChallenge,
+    TwoFactorRequiredError,
     UserExpiredError,
 )
 from .mock import MockClient
@@ -53,9 +56,12 @@ __all__ = [
     "HistoricalPowerDemand",
     "InvalidContractError",
     "InvalidData",
+    "InvalidTwoFactorCodeError",
     "Measure",
     "MockClient",
     "PeriodValue",
     "RequestFailedError",
+    "TwoFactorChallenge",
+    "TwoFactorRequiredError",
     "UserExpiredError",
 ]

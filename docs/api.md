@@ -38,8 +38,9 @@ The same operation can fail either way (see the meter reading).
 | Statement | Status |
 |---|---|
 | Success is `success: "true"` | Confirmed |
-| `success: "userExpired"` means two-factor authentication is required | Suspected |
-| A login that requires two-factor authentication may answer HTTP 5xx instead. i-DE also returns 5xx for unrelated reasons | Suspected |
+| `success: "userExpired"` with `userTfno` means two-factor (SMS) authentication is required, when the payload has 12 values (2026-12-11, see [2fa-flow.md](2fa-flow.md)) | Confirmed |
+| The web sends a 12-value payload; the library sends 10. The full SMS flow is in [2fa-flow.md](2fa-flow.md) | Confirmed |
+| With the library's 10-value payload, a login that requires two-factor authentication answers HTTP 500 `server error` (2026-12-11, 1 capture). i-DE also returns 5xx for unrelated reasons | Confirmed |
 | It has answered `{"captcha": "false"}` instead of logging in ([#10](https://github.com/ldotlopez/ideenergy/issues/10), 2024) | Observed |
 | Several logins close together do not necessarily trigger two-factor authentication: 5 in about 6 hours (2026-12-08) | Observed |
 | i-DE support stated that more than 6 logins a week require an SMS code (reported by a user, 2025-10, ha-ideenergy#83). The observation above does not fit it | Suspected |
@@ -157,19 +158,30 @@ all requests must share one cookie jar.
 
 The library first does `GET https://www.i-de.es` (response ignored).
 
-The body is a JSON array of 10 positional values. Only the first two are known;
-the library sends the rest fixed:
+The body is a JSON array of 12 positional values, as the i-DE web sends them
+(meaning of each one in [2fa-flow.md](2fa-flow.md)). Position 11 is the
+two-factor `num`, `null` on a plain login:
 
 ```json
-["<username>", "<password>", "", "Android 6.0", "Móvil",
- "Chrome 119.0.0.0", "0", "", "s", ""]
+["<username>", "<password>", null, "Android 6.0", "Móvil",
+ "Chrome 119.0.0.0", "0", "", "s", null, null, null]
 ```
 
 ```json
 {"success": "true"}
 ```
 
-`success` is a string. Ignored: `redirect`, `zona`, `idioma`, `uCcr`.
+`success` is a string. `uCcr` is the user token (see "Remembered login" in
+[2fa-flow.md](2fa-flow.md)); a login with it sends `"00000000"` as password and
+the token at position 7. Ignored: `redirect`, `zona`, `idioma`. When
+two-factor authentication is required: `success: "userExpired"` with
+`message`, `userTfno`, `num` and `sol` (ignored).
+
+### `POST usuarioNew/activarUsuarioCaducado/`
+
+Checks the SMS code: body `{"usuario": "<username>", "codigo": "<6 digits>"}`.
+Answers `{"success": "true", "numAccesos": "0", "num": "<opaque>"}`; the login
+is then completed with that `num`. See [2fa-flow.md](2fa-flow.md).
 
 ### `POST loginNew/mantenerSesion/`
 
@@ -320,5 +332,5 @@ Any other value means the ICP is not ready.
    session in some other way that selecting again happens to fix?
 2. Does a 403 on the meter reading invalidate the session?
 3. Is there an absolute maximum session lifetime, even when kept alive?
-4. What triggers two-factor authentication, and how does the login answer?
+4. What triggers two-factor authentication? (How the login answers: see 2fa-flow.md.)
 5. What does a partly published day look like?
