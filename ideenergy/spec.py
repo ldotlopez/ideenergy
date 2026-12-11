@@ -102,12 +102,19 @@ SPECS: tuple[EndpointSpec, ...] = (
         "login",
         "POST",
         _LOGIN_ENDPOINT,
-        # success: "true", or "userExpired" when two-factor authentication is
-        # required, with message, userTfno and num (read) and sol (not read)
+        # success: "true", with uCcr (the user token, may be empty), or
+        # "userExpired" when two-factor authentication is required, with
+        # message, userTfno and num (read) and sol (not read)
         Obj(
-            {"success": str, "message": str, "userTfno": str, "num": str},
-            optional=_names("message", "userTfno", "num"),
-            ignored=_names("redirect", "zona", "idioma", "uCcr", "sol"),
+            {
+                "success": str,
+                "uCcr": str,
+                "message": str,
+                "userTfno": str,
+                "num": str,
+            },
+            optional=_names("uCcr", "message", "userTfno", "num"),
+            ignored=_names("redirect", "zona", "idioma", "sol"),
         ),
     ),
     EndpointSpec(

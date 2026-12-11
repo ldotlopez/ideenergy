@@ -198,7 +198,8 @@ Base `/consumidores/rest/`, library headers (iOS app), raw log kept locally in
 
 ## Library API (ideenergy)
 
-Implemented as proposed here; see the CHANGELOG.
+Implemented as proposed here; see the CHANGELOG. The `uCcr` is exposed as
+`Client.user_token` and accepted as `Client(..., user_token=...)`.
 
 - The login always sends 12 values (position 11 `null`).
 - `login()` raises `TwoFactorRequiredError(ClientError)` on `userExpired` with

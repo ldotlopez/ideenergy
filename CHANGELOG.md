@@ -20,6 +20,13 @@
     raises `InvalidTwoFactorCodeError` (with `attempts_left`) on a wrong code.
   - The CLI asks whether to send the SMS and then for the code, when run from a
     terminal.
+- User token (i-DE's "remember me" token, `uCcr`), an alternative to the
+  password:
+  - `Client(..., user_token=...)` logs in with it instead of the password.
+    `password` is now optional: give a password, a user token or both.
+  - The `user_token` property gives the latest token, also after a password
+    login or a two-factor login, to store it and create new clients with it.
+  - CLI: `--user-token` (or `I_DE_ENERGY_USER_TOKEN`) and `--print-user-token`.
 - `keepalive()` logs a warning, asking to report it, when the session lifetime
   announced by the server (`total`, on a live session) differs from the
   library's default session timeout (900 s).

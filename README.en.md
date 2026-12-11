@@ -130,6 +130,16 @@ except ideenergy.TwoFactorRequiredError as e:
 
 `request_two_factor_code()` also resends the SMS (with the latest `challenge`). A wrong code raises `InvalidTwoFactorCodeError`, with `attempts_left`. The CLI runs this dialog when started from a terminal. Details in `docs/2fa-flow.md`.
 
+### User token
+
+After each login i-DE returns a user token (its web's "remember me") that replaces the password. `client.user_token` gives the latest one; store it to create new clients without the password:
+
+```python
+client = ideenergy.Client(session, "user@example.com", user_token=token)
+```
+
+Give a password, a token or both; with a token, the token is used. It is as secret as the password. In the CLI: `--user-token` (or `I_DE_ENERGY_USER_TOKEN`) and `--print-user-token`.
+
 ## Developing without hitting the real API
 
 `MockClient` mimics the client using recorded data, no network involved:

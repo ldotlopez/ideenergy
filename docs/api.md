@@ -171,7 +171,9 @@ two-factor `num`, `null` on a plain login:
 {"success": "true"}
 ```
 
-`success` is a string. Ignored: `redirect`, `zona`, `idioma`, `uCcr`. When
+`success` is a string. `uCcr` is the user token (see "Remembered login" in
+[2fa-flow.md](2fa-flow.md)); a login with it sends `"00000000"` as password and
+the token at position 7. Ignored: `redirect`, `zona`, `idioma`. When
 two-factor authentication is required: `success: "userExpired"` with
 `message`, `userTfno`, `num` and `sol` (ignored).
 

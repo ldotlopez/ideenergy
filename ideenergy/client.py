@@ -191,18 +191,29 @@ class Client:
         self,
         session: aiohttp.ClientSession,
         username: str,
-        password: str,
+        password: str | None = None,
         contract: str | None = None,
         logger: logging.Logger | None = None,
         session_timeout: timedelta | int = SESSION_TIMEOUT,
         session_auto_refresh: bool = SESSION_AUTO_REFRESH,
+        user_token: str | None = None,
     ) -> None:
+        """Give ``password``, ``user_token`` or both.
+
+        ``user_token`` is the token i-DE returns after each login ("remember
+        me", ``uCcr``). When given, logins use it instead of the password; see
+        the ``user_token`` property and docs/2fa-flow.md.
+        """
+        if not password and not user_token:
+            raise ValueError("A password or a user token is required")
+
         if not isinstance(session_timeout, timedelta):
             session_timeout = timedelta(seconds=session_timeout)
 
         self._sess = session
         self._username = username
         self._password = password
+        self._user_token = user_token or None
         self._contract = contract
         self._session_timeout = timedelta(seconds=session_timeout.total_seconds() * 0.9)
         self._session_auto_refresh = session_auto_refresh
@@ -230,8 +241,17 @@ class Client:
         return self._username
 
     @property
-    def password(self) -> str:
+    def password(self) -> str | None:
         return self._password
+
+    @property
+    def user_token(self) -> str | None:
+        """The latest user token: the one given, or the one the last login returned.
+
+        It replaces the password in later logins. Store it to create new clients
+        with it; it changes rarely (it did not change between two logins).
+        """
+        return self._user_token
 
     @property
     def contract(self) -> str | None:
@@ -305,15 +325,17 @@ class Client:
         login. With fewer values, a login that needs two-factor authentication
         answers HTTP 500. See docs/2fa-flow.md for the meaning of each value.
         """
+        # A user token replaces the password, which is then sent as "00000000"
+        token = self._user_token
         return [
             self.username,
-            self.password,
+            "00000000" if token else self.password,
             None,  # reCAPTCHA token
             "Android 6.0",  # OS
             "Móvil",  # device
             "Chrome 119.0.0.0",  # browser
             "0",  # codSolicitud
-            "",  # uCcr of a remembered login
+            token or "",  # uCcr: the user token
             "s",  # remember me
             None,  # Google token
             None,  # Apple token
@@ -359,12 +381,24 @@ class Client:
         self._last_activity_ts = datetime.now()
         self._session_doubtful = False
         LOGGER.debug(f"{self}: succesfully authenticaded")
+        self._update_user_token(data.get("uCcr"))
 
         if self._contract:
             await self.select_contract(self._contract)
 
+    def _update_user_token(self, token: Any) -> None:
+        # An empty token keeps the current one: old logins answered "" and
+        # dropping it would leave a token-only client without credentials
+        if not isinstance(token, str) or not token or token == self._user_token:
+            return
+
+        LOGGER.debug(
+            f"{self}: user token " + ("changed" if self._user_token else "received")
+        )
+        self._user_token = token
+
     async def login(self) -> None:
-        """Log in.
+        """Log in, with the user token if there is one, else with the password.
 
         Raises ``TwoFactorRequiredError`` when i-DE asks for an SMS code: pass
         its ``challenge`` to ``request_two_factor_code()``, then the code to

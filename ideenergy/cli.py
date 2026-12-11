@@ -70,6 +70,17 @@ def build_arg_parser():
     parser = argparse.ArgumentParser()
     parser.add_argument("-u", "--username", required=False)
     parser.add_argument("-p", "--password", required=False)
+    parser.add_argument(
+        "--user-token",
+        help="Log in with this user token instead of the password"
+        " (default: $I_DE_ENERGY_USER_TOKEN)",
+    )
+    parser.add_argument(
+        "--print-user-token",
+        action="store_true",
+        help="Print the user token to stderr at the end, to reuse it with"
+        " --user-token. It is a secret, like the password",
+    )
     # parser.add_argument("--credentials", required=False)
     parser.add_argument("--trace-http-requests", required=False, action="store_true")
     parser.add_argument("--retries", type=int, default=1)
@@ -345,9 +356,10 @@ async def amain():
     args = parser.parse_args()
     username = args.username or os.environ.get("I_DE_ENERGY_USERNAME", "")
     password = args.password or os.environ.get("I_DE_ENERGY_PASSWORD", "")
+    user_token = args.user_token or os.environ.get("I_DE_ENERGY_USER_TOKEN", "")
 
-    if not username or not password:
-        print("Missing username or password", file=sys.stderr)
+    if not username or not (password or user_token):
+        print("Missing username, or password or user token", file=sys.stderr)
         return 1
 
     trace_config = aiohttp.TraceConfig()
@@ -373,6 +385,12 @@ async def amain():
         parser.print_help()
         return 1
 
+    if (args.check_spec or args.check_auth_validity) and not password:
+        print(
+            "--check-spec and --check-auth-validity need the password", file=sys.stderr
+        )
+        return 1
+
     if args.check_spec:
         return await check_spec(args, username, password, trace_config)
 
@@ -382,9 +400,10 @@ async def amain():
     async with aiohttp.ClientSession(trace_configs=[trace_config]) as session:
         client = Client(
             username=username,
-            password=password,
+            password=password or None,
             session=session,
             logger=logger,
+            user_token=user_token or None,
         )
 
         try:
@@ -415,6 +434,10 @@ async def amain():
         except UserExpiredError as e:
             print(f"User expired, renew auth code via web: {e}", file=sys.stderr)
             return 1
+
+        finally:
+            if args.print_user_token:
+                print(f"User token: {client.user_token or '(none)'}", file=sys.stderr)
 
 
 async def on_request_start(
