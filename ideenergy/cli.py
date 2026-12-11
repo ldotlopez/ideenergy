@@ -40,6 +40,7 @@ from .session_probe import (
     probe_idle,
     probe_keepalive,
 )
+from .spec_probe import CapturingClient, probe_spec, render_report
 
 
 def parse_local_datetime(value: str) -> datetime:
@@ -105,9 +106,28 @@ def build_arg_parser():
         help="How long to keep the session alive (default: 6)",
     )
     parser.add_argument(
+        "--check-spec",
+        action="store_true",
+        help="Check the API against the spec and write a report. One login",
+    )
+    parser.add_argument(
+        "--include-meter",
+        action="store_true",
+        help="With --check-spec, also check the endpoints that contact the meter."
+        " Slow, and can get the account blocked",
+    )
+    parser.add_argument(
+        "--request-delay",
+        type=float,
+        default=15,
+        help="With --check-spec, seconds to wait before each request other than"
+        " the login (default: 15)",
+    )
+    parser.add_argument(
         "--report-directory",
         type=Path,
-        help="Where to write the report (default: ./session-report-<date>)",
+        help="Where to write the report"
+        " (default: ./session-report-<date> or ./spec-report-<date>)",
     )
 
     return parser
@@ -167,6 +187,42 @@ async def check_auth_validity(
     finally:
         report.save()
         print(f"Report: {report.report_path}")
+
+
+async def check_spec(
+    args: argparse.Namespace,
+    username: str,
+    password: str,
+    trace_config: aiohttp.TraceConfig,
+) -> int:
+    started = datetime.now()
+    directory = args.report_directory or Path(f"spec-report-{started:%Y%m%d-%H%M%S}")
+
+    async with aiohttp.ClientSession(trace_configs=[trace_config]) as session:
+        client = CapturingClient(
+            session,
+            username,
+            password,
+            # Selected by the probe, after listing the contracts
+            contract=None,
+            # Exactly one login
+            session_auto_refresh=False,
+            delay=args.request_delay,
+        )
+        report = await probe_spec(
+            client, contract=args.contract, include_meter=args.include_meter
+        )
+
+    text = render_report(report, started=started.isoformat(timespec="seconds"))
+    directory.mkdir(parents=True, exist_ok=True)
+    report_path = directory / "report.md"
+    report_path.write_text(text, encoding="utf-8")
+    print(text)
+    print(f"Report: {report_path}")
+
+    if report.aborted:
+        print(f"Aborted: {report.aborted}", file=sys.stderr)
+    return 0 if report.ok else 1
 
 
 async def amain():
@@ -242,9 +298,13 @@ async def amain():
         or args.get_historical_power_demand
         or args.get_in_progress_consumption
         or args.check_auth_validity
+        or args.check_spec
     ):
         parser.print_help()
         return 1
+
+    if args.check_spec:
+        return await check_spec(args, username, password, trace_config)
 
     if args.check_auth_validity:
         return await check_auth_validity(args, username, password, trace_config)
