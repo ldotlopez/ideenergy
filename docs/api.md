@@ -39,6 +39,7 @@ The same operation can fail either way (see the meter reading).
 |---|---|
 | Success is `success: "true"` | Confirmed |
 | `success: "userExpired"` means two-factor authentication is required | Suspected |
+| The web sends a 12-value payload; the library sends 10. The web handles `userExpired` with `userTfno`, `num` and `sol` as the SMS step. Details in [2fa-flow.md](2fa-flow.md) | Read in the web code (2026-12-11) |
 | A login that requires two-factor authentication may answer HTTP 5xx instead. i-DE also returns 5xx for unrelated reasons | Suspected |
 | It has answered `{"captcha": "false"}` instead of logging in ([#10](https://github.com/ldotlopez/ideenergy/issues/10), 2024) | Observed |
 | Several logins close together do not necessarily trigger two-factor authentication: 5 in about 6 hours (2026-12-08) | Observed |

@@ -154,3 +154,6 @@ CLAUDE.local.md
 .vscode
 session-report-*/
 spec-report-*/
+
+# 2FA capture (raw exchanges, cookies)
+twofa-capture*/
