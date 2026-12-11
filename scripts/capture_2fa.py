@@ -34,6 +34,7 @@ from typing import Any
 
 import aiohttp
 import dotenv
+import yarl
 
 from ideenergy.client import Client
 
@@ -105,7 +106,8 @@ class Capture:
             "request_headers": headers,
             "request_body": json_body,
             "request_cookies": {
-                c.key: c.value for c in session.cookie_jar.filter_cookies(url).values()
+                c.key: c.value
+                for c in session.cookie_jar.filter_cookies(yarl.URL(url)).values()
             },
         }
         try:

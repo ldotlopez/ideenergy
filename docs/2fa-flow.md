@@ -1,8 +1,7 @@
 # Two-factor authentication (SMS) flow
 
 Status labels as in `api.md`: **Confirmed** (checked against the API),
-**Read in the web code** (taken from i-DE's own JavaScript, not yet exercised by
-this library), **Suspected** (not verified).
+**Read in the web code** (taken from i-DE's own JavaScript), **Suspected** (not verified).
 
 ## Source
 
@@ -105,16 +104,93 @@ non-empty `uCcr`. The web keeps it 30 days and logs in later with password
 or resets the two-factor check, or whether it counts as a login for i-DE's rule.
 The library already sends "remember me" and ignores `uCcr`.
 
-## Still to confirm against the API
+## Verification
 
-1. That the library's 10-value login answers HTTP 500 when two-factor is
-   required, and the 12-value one answers `userExpired` (body, cookies).
-2. Types of `num` and `sol` (string or number), and whether `num` changes
-   between the first response, the send step and the check.
-3. That `/consumidores/rest/usuarioNew/activarUsuarioCaducado/` exists, or
-   whether the 2FA steps need `/area-privada/rest/`.
-4. Whether the session cookies from step 1 are needed in steps 2 to 4.
-5. Response of a wrong code and of the final login.
+The flow above was exercised end to end on 2026-12-11 with
+`scripts/capture_2fa.py`; see the capture log below. Statements in the earlier
+sections marked "Read in the web code" that the log confirms: the 12-value
+payload, the `userExpired` response, the send step, the code check and the
+final login. The `uCcr` login is still unverified.
 
-The capture procedure is `scripts/capture_2fa.py`; findings go into this file
-and into `api.md` as they are confirmed.
+## Capture log (2026-12-11, one account with two-factor pending)
+
+Base `/consumidores/rest/`, library headers (iOS app), raw log kept locally in
+`twofa-capture-20261211/` (not committed).
+
+1. **16:58 UTC, `login --payload legacy`** (the library's 10 values): HTTP 500,
+   `Content-Type: text/plain;charset=ISO-8859-1`, body `server error`
+   (12 bytes), `Connection: close`. It set a new `JSESSIONID`. All cookies
+   (`JSESSIONID`, `NSC_*`, `_abck`, `bm_sz`, `GUEST_LANGUAGE_ID`) have path `/`,
+   so they are shared by `/consumidores` and `/area-privada`. **Confirmed:** the
+   library's login answers 500 for this account.
+2. **`login --payload web`** (12 values, position 11 `null`): HTTP 200,
+   `application/json;charset=utf-8`, **Confirmed:**
+
+   ```json
+   {"success": "userExpired",
+    "message": "Usuario caducado por inactividad en el sistema",
+    "userTfno": "******<3 digits>",
+    "num": "<64 chars, base64-like, opaque>",
+    "sol": "<68 chars, base64-like, opaque>"}
+   ```
+
+   All values are strings. It set a new `JSESSIONID`.
+3. **`send`** (same login, position 11 = `num` from step 2): HTTP 200, the same
+   shape as step 2: `success: "userExpired"`, same `message` and `userTfno`,
+   **new** `num` and `sol`. New `JSESSIONID` again. In the web, a response with
+   `userTfno` at this point means "SMS sent". Whether the first login (step 2)
+   already sends an SMS is not known.
+
+   Only **one SMS** arrived, so it was this step that sent it, not step 2.
+4. **`verify <code>`** (`POST usuarioNew/activarUsuarioCaducado/` under
+   `/consumidores/rest/`, body `{"usuario", "codigo"}`, cookies from step 3):
+   HTTP 200, no new cookies. **Confirmed:**
+
+   ```json
+   {"success": "true", "numAccesos": "0", "num": "<68 chars, opaque>"}
+   ```
+
+   The wrong-code answer (`success: "false"`, `numAccesos`) was not exercised.
+5. **`finish`** (login, position 11 = `num` from step 4): HTTP 200, the usual
+   successful login, new `JSESSIONID`. **Confirmed:**
+
+   ```json
+   {"success": "true", "redirect": "<24 chars>", "zona": "B", "idioma": "ES",
+    "uCcr": "<140 chars>"}
+   ```
+
+6. **`keepalive`**: HTTP 200, `{"total": "900", "usSes": "<non-empty>", "aviso": ...}`,
+   so the session from step 5 is alive.
+
+### Conclusions
+
+- The library's 500 on login **is** the two-factor request: the short payload
+  makes the server fail. With 12 values the same login answers `userExpired`.
+- The whole flow works from the library's endpoints (`/consumidores/rest/`) and
+  headers (iOS app); no captcha was asked.
+- `num` changes at every step and is opaque. Each step needs the `num` of the
+  previous response; the code check needs only username and code.
+- The SMS is sent by the login that carries `num` (step 3), not by the first.
+
+### Still open
+
+1. Response to a wrong code, and what happens after 3 wrong codes.
+2. Whether the session cookies are needed by the code check (it sends the
+   username, so perhaps not).
+3. How long the `num` from steps 3 and 4 stays valid (in this capture: about
+   2 minutes between send and verify, seconds between verify and finish).
+4. Whether a login with `uCcr` (password `"00000000"`, `uCcr` at position 7)
+   avoids future two-factor requests.
+
+## Proposed library API (ideenergy)
+
+- The login always sends 12 values (position 11 `null`).
+- `login()` raises `TwoFactorRequiredError(ClientError)` on `userExpired` with
+  `userTfno`. It carries a frozen `TwoFactorChallenge(num, masked_phone)` (no
+  personal data in `str()`). `userExpired` without `userTfno` keeps raising
+  `UserExpiredError` with `message`.
+- `request_two_factor_code(challenge) -> TwoFactorChallenge`: the login with
+  `num`; returns the new challenge (new `num`). This is also "resend".
+- `submit_two_factor_code(code) -> None`: `activarUsuarioCaducado`, then the
+  login with the returned `num`. Raises `InvalidTwoFactorCodeError` with the
+  attempts left on `success: "false"`. Leaves the client logged in.
