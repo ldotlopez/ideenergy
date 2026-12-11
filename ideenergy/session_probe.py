@@ -17,7 +17,20 @@
 
 """Measure how i-DE sessions expire and write a report.
 
-It never reads the meter: that endpoint can get the account blocked.
+Two scenarios, one login each:
+
+- lifetime: requests separated by growing waits, until one fails. Tells how long
+  an idle session lives, whether requests extend it, and how the keepalive
+  answers once it is dead.
+- keepalive: keepalive calls separated by growing waits, starting just below the
+  lifetime, until one reports no session. Tells whether, and by how much, the
+  keepalive extends the session.
+
+Both end because the waits keep growing. An absolute maximum lifetime, if any,
+is not measured.
+
+It never reads the meter: that endpoint can get the account blocked. It never
+selects a contract either: listing the contracts afterwards breaks the session.
 """
 
 import asyncio
@@ -169,6 +182,7 @@ class Report:
         self._started = self.clock()
         self._checks: list[Check] = []
         self._responses: dict[str, None] = {}
+        self.findings: list[str] = []
 
     def _log(self, kind: str, data: dict[str, Any]) -> None:
         entry = {"ts": self.clock().isoformat(), "kind": kind, "context": self.context}
@@ -184,6 +198,11 @@ class Report:
         self._responses[
             f"- `{exchange.method} {exchange.url}` → {status}: `{body[:_MAX_TEXT]}`"
         ] = None
+
+    def add_finding(self, text: str) -> None:
+        LOGGER.info(text)
+        self.findings.append(text)
+        self.save()
 
     def add_check(self, check: Check) -> None:
         LOGGER.info(
@@ -213,6 +232,7 @@ class Report:
             f"| {x.minutes_idle:g} | {x.request} | {x.status or '-'} | {x.result} |"
             for x in self._checks
         ]
+        lines += ["", "## Findings", "", *(f"- {x}" for x in self.findings)]
         lines += ["", "## Distinct responses (redacted)", "", *self._responses]
         self.report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -232,6 +252,8 @@ class _Session:
         self.scenario = scenario
         self.name = name
         self._login_at = self._last_request_at = report.clock()
+        # Session lifetime announced by the keepalive ('total', in seconds)
+        self.announced_minutes: float | None = None
 
     async def login(self) -> None:
         async def fn() -> str:
@@ -278,16 +300,22 @@ class _Session:
         )
         return result
 
-    async def data(self) -> str:
+    async def contracts(self) -> str:
+        """A light request that needs no contract."""
+
         async def fn() -> str:
-            await self.client.get_historical_consumption()
+            await self.client.get_contracts()
             return "ok"
 
-        return await self._check("data", fn)
+        return await self._check("contracts", fn)
 
     async def keepalive(self) -> str:
         async def fn() -> str:
             response = await self.client.renew_session()
+            try:
+                self.announced_minutes = int(response["total"]) / 60
+            except (KeyError, TypeError, ValueError):
+                pass
             match response.get("usSes") if isinstance(response, dict) else None:
                 case "":
                     return "no session"
@@ -299,59 +327,168 @@ class _Session:
         return await self._check("keepalive", fn)
 
     async def baseline(self) -> None:
-        """Record how a live session answers, and make sure data works."""
-        if await self.data() != "ok":
+        """Make sure requests work, and record how a live session answers."""
+        if await self.contracts() != "ok":
+            raise ProbeAbortedError(f"request failed right after login in {self.name}")
+        if await self.keepalive() != "alive":
             raise ProbeAbortedError(
-                f"data request failed right after login in {self.name}"
+                f"keepalive does not report a live session in {self.name}"
             )
-        await self.keepalive()
 
 
-async def probe_idle(
+@dataclass(frozen=True)
+class Lifetime:
+    """Result of the lifetime scenario, in minutes."""
+
+    # Longest wait that still worked, and the first one that failed
+    last_ok: float
+    failed: float | None
+    # Since login: when the last request worked, and when the first one failed
+    ok_since_login: float = 0
+    failed_since_login: float | None = None
+    # Whether the keepalive answered 'no session' once requests failed
+    keepalive_detects_death: bool = False
+    # Lifetime announced by the keepalive ('total')
+    announced: float | None = None
+
+    @property
+    def requests_extend(self) -> bool | None:
+        """Whether requests extend the session, if the data can tell.
+
+        Either requests extend it, and it lives between ``last_ok`` and
+        ``failed`` minutes since the last request; or they don't, and it lives
+        between ``ok_since_login`` and ``failed_since_login`` since login. One
+        failure fits both: the announced lifetime decides.
+        """
+        if self.failed is None or self.announced is None:
+            return None
+        extending = self.last_ok < self.announced <= self.failed
+        fixed = self.ok_since_login < self.announced <= (self.failed_since_login or 0)
+        return extending if extending != fixed else None
+
+    @property
+    def minutes(self) -> float | None:
+        """Lower bound of the lifetime, measured from the last request or login."""
+        match self.requests_extend:
+            case True:
+                return self.last_ok
+            case False:
+                return self.ok_since_login
+        return None
+
+
+async def probe_lifetime(
     new_client: SessionFactory,
     report: Report,
-    waits: Sequence[float],
+    step: float,
+    max_wait: float,
     sleep: Sleep = asyncio.sleep,
-) -> None:
-    """One new session for each wait, so that no request extends another."""
-    for minutes in waits:
-        name = f"idle-{minutes:g}"
-        async with new_client() as client:
-            session = _Session(client, report, "idle", name)
-            await session.login()
-            await session.baseline()
+) -> Lifetime:
+    """One session, requests separated by waits of step, 2 step, 3 step..."""
+    async with new_client() as client:
+        session = _Session(client, report, "lifetime", "lifetime")
+        await session.login()
+        await session.baseline()
 
-            LOGGER.info(f"{name}: waiting {minutes:g} minutes")
-            await sleep(minutes * 60)
+        last_ok, since_login, wait = 0.0, 0.0, step
+        while wait <= max_wait:
+            LOGGER.info(f"lifetime: waiting {wait:g} minutes")
+            await sleep(wait * 60)
+            since_login += wait
+            if await session.contracts() == "ok":
+                last_ok = wait
+                wait += step
+                continue
 
-            # Data first: the keepalive could extend the session
-            await session.data()
-            await session.keepalive()
+            result = Lifetime(
+                last_ok=last_ok,
+                failed=wait,
+                ok_since_login=since_login - wait,
+                failed_since_login=since_login,
+                keepalive_detects_death=await session.keepalive() == "no session",
+                announced=session.announced_minutes,
+            )
+            conclusion = {
+                True: "requests extend the session, which lives "
+                f"{result.last_ok:g} to {result.failed:g} minutes after the last one",
+                False: "requests do not extend the session, which lives "
+                f"{result.ok_since_login:g} to {since_login:g} minutes after login",
+                None: "can't tell whether requests extend the session",
+            }[result.requests_extend]
+            announced = (
+                f"{result.announced:g} minutes"
+                if result.announced is not None
+                else "nothing"
+            )
+            report.add_finding(
+                f"lifetime: a request failed after {wait:g} idle minutes "
+                f"({since_login:g} since login); the previous one worked after "
+                f"{last_ok:g}. The keepalive announces {announced}. "
+                f"So {conclusion}."
+            )
+            report.add_finding(
+                "lifetime: the keepalive "
+                + ("reports" if result.keepalive_detects_death else "does NOT report")
+                + " the dead session with an empty usSes"
+            )
+            return result
+
+        report.add_finding(
+            f"lifetime: no request failed with waits up to {max_wait:g} minutes"
+        )
+        return Lifetime(last_ok, None, announced=session.announced_minutes)
 
 
 async def probe_keepalive(
     new_client: SessionFactory,
     report: Report,
-    interval: float,
-    hours: float,
+    lifetime: float,
+    precision: float,
+    max_wait: float,
     sleep: Sleep = asyncio.sleep,
 ) -> None:
-    """Keep one session open calling the keepalive every ``interval`` minutes."""
+    """One session, keepalive calls separated by growing waits.
+
+    The first wait is just below the lifetime. Each one adds ``precision``.
+    Liveness is read from the keepalive itself: a data request could extend the
+    session and spoil the measure.
+    """
     async with new_client() as client:
-        session = _Session(client, report, "keepalive", f"keepalive-{interval:g}")
+        session = _Session(client, report, "keepalive", "keepalive")
         await session.login()
         await session.baseline()
 
-        failures = 0
-        for _ in range(max(1, round(hours * 60 / interval))):
-            await sleep(interval * 60)
+        last_ok, wait = 0.0, max(lifetime - precision, precision)
+        while wait <= max_wait:
+            LOGGER.info(f"keepalive: waiting {wait:g} minutes")
+            await sleep(wait * 60)
             result = await session.keepalive()
-            if result == "no session":
-                break
+            if result == "alive":
+                last_ok = wait
+                wait += precision
+                continue
 
-            # i-DE has transient errors: don't give up on the first one
-            failures = 0 if result == "alive" else failures + 1
-            if failures >= _MAX_KEEPALIVE_FAILURES:
-                break
+            # Cross-check what the keepalive said
+            await session.contracts()
+            first = max(lifetime - precision, precision)
+            if not last_ok:
+                verdict = "the session died before the first call, unexpected."
+            elif last_ok == first:
+                verdict = (
+                    "the keepalive does not extend the session, or not as much "
+                    "as a request does."
+                )
+            else:
+                verdict = (
+                    f"the keepalive extends the session by {last_ok:g} to "
+                    f"{wait:g} minutes."
+                )
+            report.add_finding(
+                f"keepalive: '{result}' after a {wait:g} minute wait; the previous "
+                f"one, {last_ok:g} minutes, worked. So {verdict}"
+            )
+            return
 
-        await session.data()
+        report.add_finding(
+            f"keepalive: the session stayed alive with waits up to {max_wait:g} minutes"
+        )

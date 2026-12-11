@@ -4,8 +4,9 @@
 
 ### Changed
 
-- CLI: `--check-auth-validity` now measures idle and keepalive session expiry
-  and writes a report
+- CLI: `--check-auth-validity [lifetime|keepalive|all]` measures how long an
+  idle session lives, whether requests and the keepalive extend it, and writes
+  a report. One login per scenario, with growing waits
   ([#81](https://github.com/ldotlopez/ideenergy/issues/81)).
 
 ### Added

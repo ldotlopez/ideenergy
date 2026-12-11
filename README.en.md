@@ -60,9 +60,9 @@ Main options: `--contract`, `--list-contracts`, `--get-measure`, `--get-historic
 `--check-spec` checks the live API against the spec (`ideenergy/spec.py`, explained in `docs/api.md`): one login and each endpoint once, waiting `--request-delay` seconds between requests (15 by default). Endpoints that contact the meter are only checked with `--include-meter`. It writes `report.md` to `--report-directory` with missing, retyped and new fields, never values. Run it by hand before each release.
 
 > `--trace-http-requests` is for debugging only: it dumps all traffic, **including your password and session cookies**.
-> `--check-auth-validity` runs for hours and logs in repeatedly: don't use it against the real API unless you know what you are doing.
+> `--check-auth-validity` runs for hours and logs in once per scenario: don't use it against the real API unless you know what you are doing.
 
-`--check-auth-validity [idle|keepalive|all]` measures how sessions expire: `idle` opens a new session for each wait (`--idle-minutes`) and `keepalive` keeps one open (`--keepalive-interval`, `--keepalive-hours`). It writes `report.md` and `requests.jsonl` into `--report-directory`, with response data redacted; review them before sharing. If a login fails (i.e. two-factor authentication is requested) it stops without retrying.
+`--check-auth-validity [lifetime|keepalive|all]` measures how sessions expire, with one login per scenario. `lifetime` makes requests separated by waits that grow by `--step-minutes` (3 by default) until one fails: it tells how long an idle session lives and whether requests extend it. `keepalive` calls the keepalive with waits that start just below that lifetime and grow by `--precision-minutes` (1.5 by default): it tells whether, and by how much, the keepalive extends the session. With `all` the lifetime comes from `lifetime`; with `keepalive` alone, give it with `--lifetime-minutes`. No wait exceeds `--max-wait-minutes` (60 by default). An absolute maximum lifetime is not measured. It writes `report.md` and `requests.jsonl` to `--report-directory`, with response data redacted; review them before sharing. If a login fails (i.e. two-factor authentication), it stops without retrying.
 
 ## Quickstart
 

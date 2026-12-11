@@ -13,8 +13,8 @@ from ideenergy.session_probe import (
     ProbeAbortedError,
     RecordingClient,
     Report,
-    probe_idle,
     probe_keepalive,
+    probe_lifetime,
     redact,
 )
 
@@ -57,45 +57,100 @@ class TestScenarios(unittest.IsolatedAsyncioTestCase):
         lines = self.report.log_path.read_text().splitlines()
         return [x for x in map(json.loads, lines) if x["kind"] == "check"]
 
-    async def test_idle_uses_a_session_per_wait(self):
-        await probe_idle(self.new_client, self.report, [10, 16], self.time.sleep)
+    def findings(self):
+        return "\n".join(self.report.findings)
 
-        self.assertEqual(len(self.clients), 2)
-        self.assertEqual(self.client.login.await_count, 2)
-        self.assertEqual(self.time.sleeps, [600, 960])
-        after_wait = [x for x in self.checks() if x["minutes_idle"]]
-        self.assertEqual(
-            [(x["request"], x["minutes_idle"]) for x in after_wait],
-            [("data", 10), ("data", 16)],
+    async def test_lifetime_grows_the_waits_with_one_login(self):
+        dead = RequestFailedError(Mock(status=403))
+        # ok after login, then after 3, 6, 9 and 12 minutes; fails after 15
+        self.client.get_contracts = AsyncMock(side_effect=[[]] * 5 + [dead])
+        self.client.renew_session.side_effect = [ALIVE, GONE]
+
+        result = await probe_lifetime(
+            self.new_client, self.report, 3, 60, self.time.sleep
         )
-        self.assertEqual(after_wait[1]["minutes_since_login"], 16)
 
-    async def test_keepalive_stops_when_session_is_gone(self):
+        self.assertEqual(self.client.login.await_count, 1)
+        self.assertEqual(self.time.sleeps, [180, 360, 540, 720, 900])
+        self.assertEqual((result.last_ok, result.failed), (12, 15))
+        self.assertEqual(result.failed_since_login, 45)
+        self.assertTrue(result.keepalive_detects_death)
+        self.assertTrue(result.requests_extend)
+        self.assertEqual(result.minutes, 12)
+        self.assertIn(
+            "requests extend the session, which lives 12 to 15", self.findings()
+        )
+        self.assertIn("reports the dead session", self.findings())
+
+    async def test_lifetime_without_extension(self):
+        dead = RequestFailedError(Mock(status=403))
+        # ok after 3 and 6 minutes, fails after 9 (18 since login)
+        self.client.get_contracts = AsyncMock(side_effect=[[]] * 3 + [dead])
+        self.client.renew_session.side_effect = [ALIVE, ALIVE]
+
+        result = await probe_lifetime(
+            self.new_client, self.report, 3, 60, self.time.sleep
+        )
+
+        self.assertEqual((result.last_ok, result.failed), (6, 9))
+        self.assertFalse(result.keepalive_detects_death)
+        self.assertIs(result.requests_extend, False)
+        self.assertEqual(result.minutes, 9)
+        self.assertIn("lives 9 to 18 minutes after login", self.findings())
+        self.assertIn("does NOT report", self.findings())
+
+    async def test_lifetime_gives_up_at_the_maximum_wait(self):
+        self.client.get_contracts = AsyncMock(return_value=[])
+
+        result = await probe_lifetime(
+            self.new_client, self.report, 3, 9, self.time.sleep
+        )
+
+        self.assertEqual(self.time.sleeps, [180, 360, 540])
+        self.assertIsNone(result.failed)
+        self.assertIsNone(result.minutes)
+
+    async def test_lifetime_undecided_without_announcement(self):
+        dead = RequestFailedError(Mock(status=403))
+        self.client.get_contracts = AsyncMock(side_effect=[[]] * 5 + [dead])
+        self.client.renew_session.side_effect = [{"usSes": "1"}, GONE]
+
+        result = await probe_lifetime(
+            self.new_client, self.report, 3, 60, self.time.sleep
+        )
+
+        self.assertIsNone(result.requests_extend)
+        self.assertIsNone(result.minutes)
+        self.assertIn("can't tell", self.findings())
+
+    async def test_keepalive_starts_below_the_lifetime(self):
+        self.client.get_contracts = AsyncMock(return_value=[])
+        self.client.renew_session.side_effect = [ALIVE, ALIVE, ALIVE, GONE]
+
+        await probe_keepalive(
+            self.new_client, self.report, 15, 1.5, 60, self.time.sleep
+        )
+
+        self.assertEqual(self.client.login.await_count, 1)
+        self.assertEqual(self.time.sleeps, [810, 900, 990])
+        self.assertIn("extends the session by 15 to 16.5 minutes", self.findings())
+        self.assertEqual(self.checks()[-1]["request"], "contracts")
+
+    async def test_keepalive_that_does_not_extend(self):
+        self.client.get_contracts = AsyncMock(return_value=[])
         self.client.renew_session.side_effect = [ALIVE, ALIVE, GONE]
 
-        await probe_keepalive(self.new_client, self.report, 10, 6, self.time.sleep)
-
-        self.assertEqual(self.time.sleeps, [600, 600])
-        self.assertEqual(
-            [x["result"] for x in self.checks()],
-            ["ok", "ok", "alive", "alive", "no session", "ok"],
+        await probe_keepalive(
+            self.new_client, self.report, 15, 1.5, 60, self.time.sleep
         )
-        self.assertEqual(self.checks()[-1]["minutes_since_login"], 20)
 
-    async def test_keepalive_tolerates_transient_errors(self):
-        error = RequestFailedError(Mock(status=503))
-        self.client.renew_session.side_effect = [ALIVE, error, ALIVE] + [error] * 3
-
-        await probe_keepalive(self.new_client, self.report, 10, 6, self.time.sleep)
-
-        self.assertEqual(len(self.time.sleeps), 5)
-        self.assertEqual(self.checks()[-2]["result"], "error: RequestFailedError")
+        self.assertIn("does not extend the session", self.findings())
 
     async def test_failed_login_aborts_without_retrying(self):
         self.client.login.side_effect = CommandError({"success": "false"})
 
         with self.assertRaises(ProbeAbortedError):
-            await probe_idle(self.new_client, self.report, [10, 16], self.time.sleep)
+            await probe_lifetime(self.new_client, self.report, 3, 60, self.time.sleep)
 
         self.assertEqual(self.client.login.await_count, 1)
         self.assertEqual(self.time.sleeps, [])
@@ -108,16 +163,16 @@ class TestScenarios(unittest.IsolatedAsyncioTestCase):
         self.client.login.side_effect = login
 
         with self.assertRaisesRegex(ProbeAbortedError, "HTTP 502"):
-            await probe_idle(self.new_client, self.report, [10], self.time.sleep)
+            await probe_lifetime(self.new_client, self.report, 3, 60, self.time.sleep)
 
         self.assertEqual(self.checks()[0]["request"], "login")
         self.assertEqual(self.checks()[0]["status"], 502)
 
     async def test_failing_baseline_aborts(self):
-        self.client.get_historical_consumption.side_effect = ValueError
+        self.client.get_contracts = AsyncMock(side_effect=ValueError)
 
         with self.assertRaises(ProbeAbortedError):
-            await probe_idle(self.new_client, self.report, [10], self.time.sleep)
+            await probe_lifetime(self.new_client, self.report, 3, 60, self.time.sleep)
 
         self.assertEqual(self.time.sleeps, [])
         self.assertIn("error: ValueError", self.report.report_path.read_text())
@@ -173,9 +228,14 @@ class TestArguments(unittest.TestCase):
         self.assertIsNone(parse([]).check_auth_validity)
         self.assertEqual(parse(["--check-auth-validity"]).check_auth_validity, "all")
         self.assertEqual(
-            parse(["--check-auth-validity", "idle"]).check_auth_validity, "idle"
+            parse(["--check-auth-validity", "lifetime"]).check_auth_validity,
+            "lifetime",
         )
-        self.assertEqual(parse(["--idle-minutes", "1,2"]).idle_minutes, [1, 2])
+        args = parse([])
+        self.assertEqual(
+            (args.step_minutes, args.precision_minutes, args.max_wait_minutes),
+            (3, 1.5, 60),
+        )
 
 
 if __name__ == "__main__":
