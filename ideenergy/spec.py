@@ -110,7 +110,8 @@ SPECS: tuple[EndpointSpec, ...] = (
         "keepalive",
         "POST",
         _KEEP_SESSION,
-        # Read by no code yet. A dead session is expected to answer {"usSes": ""}
+        # The client reads usSes and total.
+        # A dead session is expected to answer {"usSes": ""}
         Obj(
             {"usSes": str, "total": str, "aviso": str},
             optional=_names("total", "aviso"),

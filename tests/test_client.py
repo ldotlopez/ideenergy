@@ -575,6 +575,28 @@ class TestKeepaliveResponse(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("12345678", logs.output[0])
         self.assertIsNone(self.client._last_activity_ts)
 
+    async def test_announced_lifetime_equal_to_default_does_not_warn(self):
+        await self.keepalive({"usSes": "1", "total": "900"}, False)
+
+    async def test_announced_lifetime_different_from_default_warns(self):
+        logs = await self.keepalive({"usSes": "1", "total": "600"})
+
+        self.assertIn("600 s", logs.output[0])
+        self.assertIn("900 s", logs.output[0])
+        self.assertIn("/issues", logs.output[0])
+
+    async def test_dead_session_does_not_warn_about_lifetime(self):
+        await self.keepalive({"usSes": "", "total": "0"}, False)
+
+    async def test_custom_client_timeout_does_not_change_comparison(self):
+        self.client = Client(None, "x", "y", session_timeout=600)
+        self.client.request_json = AsyncMock()
+        await self.keepalive({"usSes": "1", "total": "900"}, False)
+
+    async def test_non_numeric_or_missing_total_does_not_warn(self):
+        await self.keepalive({"usSes": "1", "total": "abc"}, False)
+        await self.keepalive({"usSes": "1"}, False)
+
     async def test_missing_field_warns(self):
         logs = await self.keepalive({"total": "900"})
 

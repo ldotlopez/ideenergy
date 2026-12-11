@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `keepalive()` logs a warning, asking to report it, when the session lifetime
+  announced by the server (`total`, on a live session) differs from the
+  library's default session timeout (900 s).
+
 ## 3.0.0a2 (2026-12-11)
 
 Session handling rebuilt from measurements of the live API (`docs/api.md`).
