@@ -46,7 +46,8 @@ The same operation can fail either way (see the meter reading).
 | Accounts can be blocked for heavy API use (reported by users, ha-ideenergy#77) | Observed |
 | The contract is selected per session (`GET cto/seleccion/{id}`) | Confirmed |
 | Listing the contracts (`cto/listaCtos/`) after selecting one breaks the session for data: contract details answer 500, consumption and power demand 403. Listing them before selecting works (2026-12-11, 2 failures out of 2, then 1 success with the order changed) | Observed |
-| The cause is that the listing undoes the selection, and selecting again would fix it | Suspected |
+| Selecting the contract again after listing restores data requests: contract details and consumption answered 200 (2026-12-11, 1 run with the client's re-selection) | Observed |
+| The cause is that the listing undoes the selection | Suspected |
 
 Because of that, when a contract is selected, `get_contracts()` selects it again
 after listing them. If selecting fails, it raises the error.
@@ -307,8 +308,8 @@ Any other value means the ICP is not ready.
 
 ## Open questions
 
-1. Does listing the contracts undo the contract selection, and does selecting it
-   again restore the session?
+1. Does listing the contracts undo the contract selection, or does it break the
+   session in some other way that selecting again happens to fix?
 2. Does a 403 on the meter reading invalidate the session?
 3. Is there an absolute maximum session lifetime, even when kept alive?
 4. What triggers two-factor authentication, and how does the login answer?
