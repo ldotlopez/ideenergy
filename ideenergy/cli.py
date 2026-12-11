@@ -37,8 +37,8 @@ from .session_probe import (
     ProbeAbortedError,
     RecordingClient,
     Report,
-    probe_idle,
     probe_keepalive,
+    probe_lifetime,
 )
 from .spec_probe import CapturingClient, probe_spec, render_report
 
@@ -56,10 +56,6 @@ def positive_float(value: str) -> float:
     if not number > 0:
         raise argparse.ArgumentTypeError(f"must be positive: {value}")
     return number
-
-
-def minutes_list(value: str) -> list[float]:
-    return [positive_float(x) for x in value.split(",")]
 
 
 def build_arg_parser():
@@ -84,26 +80,33 @@ def build_arg_parser():
         "--check-auth-validity",
         nargs="?",
         const="all",
-        choices=["idle", "keepalive", "all"],
-        help="Measure how sessions expire and write a report. Runs for hours",
+        choices=["lifetime", "keepalive", "all"],
+        help="Measure how sessions expire and write a report. Runs for hours,"
+        " one login per scenario",
     )
     parser.add_argument(
-        "--idle-minutes",
-        type=minutes_list,
-        default=[10, 14, 16, 20, 30],
-        help="Idle waits to try, comma separated (default: 10,14,16,20,30)",
-    )
-    parser.add_argument(
-        "--keepalive-interval",
+        "--step-minutes",
         type=positive_float,
-        default=10,
-        help="Minutes between keepalive calls (default: 10)",
+        default=3,
+        help="lifetime: the waits between requests grow by this (default: 3)",
     )
     parser.add_argument(
-        "--keepalive-hours",
+        "--precision-minutes",
         type=positive_float,
-        default=6,
-        help="How long to keep the session alive (default: 6)",
+        default=1.5,
+        help="keepalive: the waits between calls grow by this (default: 1.5)",
+    )
+    parser.add_argument(
+        "--lifetime-minutes",
+        type=positive_float,
+        help="keepalive: session lifetime to start from. With 'all', taken from"
+        " the lifetime scenario",
+    )
+    parser.add_argument(
+        "--max-wait-minutes",
+        type=positive_float,
+        default=60,
+        help="Give up when a wait would be longer than this (default: 60)",
     )
     parser.add_argument(
         "--check-spec",
@@ -152,30 +155,48 @@ async def check_auth_validity(
                 session,
                 username,
                 password,
-                contract=args.contract,
+                # No contract: listing contracts after selecting one breaks the
+                # session
+                contract=None,
                 session_auto_refresh=False,
                 on_exchange=report.add_exchange,
             )
 
-    probes = {
-        "idle": partial(probe_idle, new_client, report, args.idle_minutes),
-        "keepalive": partial(
-            probe_keepalive,
+    def run_keepalive(lifetime: float):
+        return probe_keepalive(
             new_client,
             report,
-            args.keepalive_interval,
-            args.keepalive_hours,
-        ),
-    }
-    selected = (
-        list(probes)
-        if args.check_auth_validity == "all"
-        else [args.check_auth_validity]
-    )
+            lifetime,
+            args.precision_minutes,
+            args.max_wait_minutes,
+        )
+
+    async def run() -> None:
+        if args.check_auth_validity == "keepalive":
+            if not args.lifetime_minutes:
+                raise ProbeAbortedError("keepalive needs --lifetime-minutes")
+            await run_keepalive(args.lifetime_minutes)
+            return
+
+        lifetime = await probe_lifetime(
+            new_client, report, args.step_minutes, args.max_wait_minutes
+        )
+        if args.check_auth_validity == "lifetime":
+            return
+        if not args.lifetime_minutes and not lifetime.minutes:
+            raise ProbeAbortedError(
+                "no session lifetime found: keepalive skipped. Rerun it with"
+                " --check-auth-validity keepalive --lifetime-minutes"
+            )
+        if not lifetime.keepalive_detects_death:
+            raise ProbeAbortedError(
+                "the keepalive does not report a dead session: keepalive skipped,"
+                " it needs a different design"
+            )
+        await run_keepalive(args.lifetime_minutes or lifetime.minutes)
 
     try:
-        for name in selected:
-            await probes[name]()
+        await run()
         report.status = "completed"
         return 0
 

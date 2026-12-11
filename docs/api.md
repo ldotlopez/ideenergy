@@ -50,21 +50,24 @@ The same operation can fail either way (see the meter reading).
 
 ### Keepalive: `POST loginNew/mantenerSesion/`
 
+Measured on 2026-12-11 with `--check-auth-validity all` (one run, 2 logins).
+
 | Statement | Status |
 |---|---|
-| A live session answers `{"total": "900", "usSes": "<id>", "aviso": "15"}` | Suspected (code comment) |
-| A dead session answers **HTTP 200** with `{"usSes": ""}`, so it does not raise an error | Suspected (code comment) |
+| A live session answers `{"total": "900", "usSes": "<id>", "aviso": "15"}` | Observed |
+| A dead session answers **HTTP 200** with `{"usSes": ""}`, so it does not raise an error | Observed |
+| An idle session lives between 12 and 15 minutes, which fits `total: 900` (seconds) | Observed |
+| Any successful request extends the session: one stayed alive 30 minutes after login with requests every 12 minutes or less | Observed |
+| The keepalive extends the session by 13.5 to 15 minutes | Observed |
+| A dead session answers data requests (`cto/listaCtos/`) with **HTTP 500** and the body `"server error"`, not 401 or 403. It looks like any other server error: only the keepalive tells them apart | Observed |
 | Calls every 3 minutes were answered with HTTP 200 for about 6 hours (bodies not checked) | Observed |
-| `total: 900` is the session lifetime in seconds | Suspected |
-| The keepalive extends the session | Suspected |
-| There is no absolute maximum session lifetime | Suspected |
+| `aviso` (15) is for the web UI: how long before expiry to warn the user that the session is about to end. Unit unknown | Suspected |
+| There is no absolute maximum session lifetime | Suspected, not measured |
 
 From the code: `renew_session()` does not inspect `usSes` and does not update the
 library's session clock. With `session_auto_refresh` (default), requests made
-more than 810 s after `login()` log in again first.
-
-Session expiry has not been measured yet: see
-[#81](https://github.com/ldotlopez/ideenergy/issues/81).
+more than 810 s after `login()` log in again first, even when the session is
+being kept alive.
 
 ## Meter reading: `GET escenarioNew/obtenerMedicionOnline/24`
 
@@ -304,8 +307,6 @@ Any other value means the ICP is not ready.
 1. Does listing the contracts undo the contract selection, and does selecting it
    again restore the session?
 2. Does a 403 on the meter reading invalidate the session?
-3. Does a dead session really answer `usSes: ""`, and what do data requests
-   answer then?
-4. Does the keepalive extend the session, and for how long?
-5. What triggers two-factor authentication, and how does the login answer?
-6. What does a partly published day look like?
+3. Is there an absolute maximum session lifetime, even when kept alive?
+4. What triggers two-factor authentication, and how does the login answer?
+5. What does a partly published day look like?
