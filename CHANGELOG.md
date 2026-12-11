@@ -1,27 +1,40 @@
 # Changelog
 
-## Unreleased
+## 3.0.0a2 (2026-12-11)
+
+Session handling rebuilt from measurements of the live API (`docs/api.md`).
+
+### Breaking changes
+
+- `renew_session()` returns `None`: it keeps the session alive with the
+  keepalive or logs in again, and raises on failure. The raw keepalive response
+  is now returned by the new `keepalive()`.
+- `is_logged` follows the session clock, which counts from the last successful
+  request, login or keepalive (810 s), and is `False` after a failed request
+  until the session is checked again.
 
 ### Changed
 
-- `renew_session()` now keeps the session alive or logs in again, and returns
-  `None`. The new `keepalive()` returns the raw keepalive response.
-- The session clock counts from the last successful request, so sessions that
-  are kept alive are no longer replaced by a login every ~13 minutes.
-  Concurrent calls share one login.
-- `keepalive()` logs a warning, asking to report it, when the response does not
-  match the spec (a missing field or a wrong type, e.g. `usSes` not a string).
+- With `session_auto_refresh` (default), each authenticated call logs in when
+  the clock has expired, and sends a keepalive first when the previous request
+  failed, logging in only if the session is gone. One attempt per call: errors
+  are raised, never retried. Sessions kept alive are no longer replaced by a
+  login every ~13 minutes, and concurrent calls share one login.
 - `get_contracts()` selects the client's contract again after listing them:
   listing the contracts breaks data requests until it is selected again.
-- CLI: `--check-auth-validity [lifetime|keepalive|all]` measures how long an
-  idle session lives, whether requests and the keepalive extend it, and writes
-  a report. One login per scenario, with growing waits
-  ([#81](https://github.com/ldotlopez/ideenergy/issues/81)).
 
 ### Added
 
+- `keepalive()`, the raw keepalive request. It logs a warning, asking to report
+  it, when the response does not match the spec (a missing field or a wrong
+  type).
+- `docs/api.md`: what is known about the private i-DE API, with each statement
+  marked as confirmed, observed or suspected.
 - CLI: `--check-spec` checks the live API against the spec in
-  `ideenergy/spec.py` and writes a report. `docs/api.md` describes the API.
+  `ideenergy/spec.py` and writes a report without personal data.
+- CLI: `--check-auth-validity [lifetime|keepalive|all]` measures how long an
+  idle session lives and whether requests and the keepalive extend it, and
+  writes a report ([#81](https://github.com/ldotlopez/ideenergy/issues/81)).
 
 ## 3.0.0a1 (2026-12-03)
 
