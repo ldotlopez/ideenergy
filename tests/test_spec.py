@@ -128,9 +128,7 @@ class FakeClient:
         answer = self.answer
         e = endpoints
         self.login = answer("POST", e._LOGIN_ENDPOINT, {"success": "true"})
-        self.renew_session = answer(
-            "POST", e._KEEP_SESSION, {"usSes": "1", "total": "900"}
-        )
+        self.keepalive = answer("POST", e._KEEP_SESSION, {"usSes": "1", "total": "900"})
         self.get_contracts = AsyncMock(side_effect=self._contracts)
         self.select_contract = answer(
             "GET", e._CONTRACT_SELECTION_ENDPOINT + "1", {"success": True}
@@ -212,7 +210,7 @@ class TestProbe(unittest.IsolatedAsyncioTestCase):
 
     async def test_differences_are_reported_without_values(self):
         client = FakeClient()
-        client.renew_session = client.answer(
+        client.keepalive = client.answer(
             "POST", endpoints._KEEP_SESSION, {"usSes": 1, "new": "secret"}
         )
 

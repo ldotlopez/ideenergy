@@ -45,7 +45,7 @@ class TestScenarios(unittest.IsolatedAsyncioTestCase):
         self.client = Mock(
             login=AsyncMock(),
             get_historical_consumption=AsyncMock(),
-            renew_session=AsyncMock(return_value=ALIVE),
+            keepalive=AsyncMock(return_value=ALIVE),
         )
 
     @asynccontextmanager
@@ -64,7 +64,7 @@ class TestScenarios(unittest.IsolatedAsyncioTestCase):
         dead = RequestFailedError(Mock(status=403))
         # ok after login, then after 3, 6, 9 and 12 minutes; fails after 15
         self.client.get_contracts = AsyncMock(side_effect=[[]] * 5 + [dead])
-        self.client.renew_session.side_effect = [ALIVE, GONE]
+        self.client.keepalive.side_effect = [ALIVE, GONE]
 
         result = await probe_lifetime(
             self.new_client, self.report, 3, 60, self.time.sleep
@@ -86,7 +86,7 @@ class TestScenarios(unittest.IsolatedAsyncioTestCase):
         dead = RequestFailedError(Mock(status=403))
         # ok after 3 and 6 minutes, fails after 9 (18 since login)
         self.client.get_contracts = AsyncMock(side_effect=[[]] * 3 + [dead])
-        self.client.renew_session.side_effect = [ALIVE, ALIVE]
+        self.client.keepalive.side_effect = [ALIVE, ALIVE]
 
         result = await probe_lifetime(
             self.new_client, self.report, 3, 60, self.time.sleep
@@ -113,7 +113,7 @@ class TestScenarios(unittest.IsolatedAsyncioTestCase):
     async def test_lifetime_undecided_without_announcement(self):
         dead = RequestFailedError(Mock(status=403))
         self.client.get_contracts = AsyncMock(side_effect=[[]] * 5 + [dead])
-        self.client.renew_session.side_effect = [{"usSes": "1"}, GONE]
+        self.client.keepalive.side_effect = [{"usSes": "1"}, GONE]
 
         result = await probe_lifetime(
             self.new_client, self.report, 3, 60, self.time.sleep
@@ -125,7 +125,7 @@ class TestScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def test_keepalive_starts_below_the_lifetime(self):
         self.client.get_contracts = AsyncMock(return_value=[])
-        self.client.renew_session.side_effect = [ALIVE, ALIVE, ALIVE, GONE]
+        self.client.keepalive.side_effect = [ALIVE, ALIVE, ALIVE, GONE]
 
         await probe_keepalive(
             self.new_client, self.report, 15, 1.5, 60, self.time.sleep
@@ -138,7 +138,7 @@ class TestScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def test_keepalive_that_does_not_extend(self):
         self.client.get_contracts = AsyncMock(return_value=[])
-        self.client.renew_session.side_effect = [ALIVE, ALIVE, GONE]
+        self.client.keepalive.side_effect = [ALIVE, ALIVE, GONE]
 
         await probe_keepalive(
             self.new_client, self.report, 15, 1.5, 60, self.time.sleep

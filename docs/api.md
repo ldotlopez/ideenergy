@@ -64,10 +64,16 @@ Measured on 2026-12-11 with `--check-auth-validity all` (one run, 2 logins).
 | `aviso` (15) is for the web UI: how long before expiry to warn the user that the session is about to end. Unit unknown | Suspected |
 | There is no absolute maximum session lifetime | Suspected, not measured |
 
-From the code: `renew_session()` does not inspect `usSes` and does not update the
-library's session clock. With `session_auto_refresh` (default), requests made
-more than 810 s after `login()` log in again first, even when the session is
-being kept alive.
+From the code: the library's session clock counts from the last successful
+authenticated request (or login, or live keepalive), not from the login. The
+session is considered alive for 810 s (90% of 900 s) after that. With
+`session_auto_refresh` (default), a request made when the clock has expired
+logs in again; when the clock is fresh but the previous request failed with a
+client error (the session is doubtful), a keepalive is sent first, and a login
+unless it answers a non-empty `usSes`. `renew_session()` does the same check on
+demand, regardless of `session_auto_refresh`. `keepalive()` is the raw request.
+Each refresh is one attempt: errors are raised, not retried. Concurrent calls
+share one login.
 
 ## Meter reading: `GET escenarioNew/obtenerMedicionOnline/24`
 

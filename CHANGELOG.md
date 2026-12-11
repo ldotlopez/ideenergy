@@ -4,6 +4,13 @@
 
 ### Changed
 
+- `renew_session()` now keeps the session alive or logs in again, and returns
+  `None`. The new `keepalive()` returns the raw keepalive response.
+- The session clock counts from the last successful request, so sessions that
+  are kept alive are no longer replaced by a login every ~13 minutes.
+  Concurrent calls share one login.
+- `keepalive()` logs a warning, asking to report it, when the response does not
+  match the spec (a missing field or a wrong type, e.g. `usSes` not a string).
 - CLI: `--check-auth-validity [lifetime|keepalive|all]` measures how long an
   idle session lives, whether requests and the keepalive extend it, and writes
   a report. One login per scenario, with growing waits

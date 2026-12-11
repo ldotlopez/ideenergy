@@ -184,7 +184,7 @@ async def probe_spec(
         )
         return report
 
-    await step("renew_session", client.renew_session)
+    await step("keepalive", client.keepalive)
     _, contracts = await step("get_contracts", client.get_contracts)
     if contract is None and contracts:
         contract = str(contracts[0].get("codContrato", ""))
