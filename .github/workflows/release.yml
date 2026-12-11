@@ -56,9 +56,24 @@ jobs:
           name: python-package-distributions
           path: dist/
 
+      # PEP 440 pre-releases (a, b, rc) and dev releases, e.g. v3.0.0a2,
+      # v2.0.1dev3: marked as pre-release and never as the latest release
+      - name: Detect pre-release
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$TAG" =~ [0-9](a|b|rc|\.?dev)[0-9]*$ ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           files: dist/*
           tag_name: ${{ github.ref_name }}
           generate_release_notes: true
+          prerelease: ${{ steps.version.outputs.prerelease }}
+          make_latest: ${{ steps.version.outputs.prerelease == 'true' && 'false' || 'true' }}
