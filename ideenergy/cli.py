@@ -23,16 +23,24 @@ import logging
 import os
 import pprint
 import sys
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
-from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
 import aiohttp
 import dotenv
 
-from . import LOCAL_TZ, Client, RequestFailedError, UserExpiredError, tz
+from . import (
+    LOCAL_TZ,
+    Client,
+    InvalidTwoFactorCodeError,
+    RequestFailedError,
+    TwoFactorChallenge,
+    TwoFactorRequiredError,
+    UserExpiredError,
+)
 from .session_probe import (
     ProbeAbortedError,
     RecordingClient,
@@ -134,6 +142,47 @@ def build_arg_parser():
     )
 
     return parser
+
+
+async def complete_two_factor(
+    client: Client,
+    challenge: TwoFactorChallenge,
+    prompt: Callable[[str], str] = input,
+    out: Callable[[str], None] = print,
+) -> bool:
+    """Walk the user through the SMS login. True when the client is logged in.
+
+    Nothing is sent without the user asking for it: each SMS and each code
+    check is one explicit answer.
+    """
+    out(f"i-DE asks for a code sent by SMS to {challenge.masked_phone}.")
+    if prompt("Send the SMS now? [y/N] ").strip().lower() not in ("y", "yes"):
+        return False
+
+    challenge = await client.request_two_factor_code(challenge)
+    while True:
+        code = prompt("SMS code (empty to resend, 'q' to quit): ").strip()
+        if code.lower() == "q":
+            return False
+        if not code:
+            challenge = await client.request_two_factor_code(challenge)
+            out("SMS sent again.")
+            continue
+
+        try:
+            await client.submit_two_factor_code(code)
+        except ValueError as e:
+            out(str(e))
+            continue
+        except InvalidTwoFactorCodeError as e:
+            left = e.attempts_left
+            out(f"Wrong code ({'unknown' if left is None else left} attempts left).")
+            if left == 0:
+                return False
+            continue
+
+        out("Two-factor authentication completed.")
+        return True
 
 
 async def check_auth_validity(
@@ -339,7 +388,20 @@ async def amain():
         )
 
         try:
-            if data := await get_requested_data():
+            try:
+                data = await get_requested_data()
+            except TwoFactorRequiredError as e:
+                if not sys.stdin.isatty():
+                    print(
+                        f"{e}: run it from a terminal to enter the SMS code",
+                        file=sys.stderr,
+                    )
+                    return 1
+                if not await complete_two_factor(client, e.challenge):
+                    return 1
+                data = await get_requested_data()
+
+            if data:
                 print(pprint.pformat(data))
                 return 0
             else:

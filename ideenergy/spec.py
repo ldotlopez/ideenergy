@@ -43,6 +43,7 @@ from .endpoints import (
     _MEASURE_ENDPOINT,
     _POWER_DEMAND_LIMITS_ENDPOINT,
     _POWER_DEMAND_PERIOD_ENDPOINT,
+    _TWO_FACTOR_CHECK_ENDPOINT,
 )
 
 NULL = type(None)
@@ -101,9 +102,23 @@ SPECS: tuple[EndpointSpec, ...] = (
         "login",
         "POST",
         _LOGIN_ENDPOINT,
+        # success: "true", or "userExpired" when two-factor authentication is
+        # required, with message, userTfno and num (read) and sol (not read)
         Obj(
-            {"success": str},
-            ignored=_names("redirect", "zona", "idioma", "uCcr"),
+            {"success": str, "message": str, "userTfno": str, "num": str},
+            optional=_names("message", "userTfno", "num"),
+            ignored=_names("redirect", "zona", "idioma", "uCcr", "sol"),
+        ),
+    ),
+    EndpointSpec(
+        "two-factor check",
+        "POST",
+        _TWO_FACTOR_CHECK_ENDPOINT,
+        # numAccesos: also present on success, as "0". The answer to a wrong
+        # code comes from the web code, not from a capture
+        Obj(
+            {"success": str, "numAccesos": str, "num": str},
+            optional=_names("numAccesos", "num"),
         ),
     ),
     EndpointSpec(

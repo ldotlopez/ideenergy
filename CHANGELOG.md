@@ -2,8 +2,24 @@
 
 ## Unreleased
 
+### Changed
+
+- The login sends the 12 values the i-DE web sends, instead of 10. With 10,
+  a login that needs two-factor authentication answered HTTP 500
+  (`RequestFailedError`); now it raises `TwoFactorRequiredError`.
+
 ### Added
 
+- Two-factor (SMS) authentication (`docs/2fa-flow.md`):
+  - `login()` raises `TwoFactorRequiredError` (a subclass of
+    `UserExpiredError`) with a `TwoFactorChallenge` when i-DE asks for an SMS
+    code.
+  - `request_two_factor_code(challenge)` asks i-DE to send the SMS, or to send
+    it again, and returns the new challenge.
+  - `submit_two_factor_code(code)` checks the code and completes the login. It
+    raises `InvalidTwoFactorCodeError` (with `attempts_left`) on a wrong code.
+  - The CLI asks whether to send the SMS and then for the code, when run from a
+    terminal.
 - `keepalive()` logs a warning, asking to report it, when the session lifetime
   announced by the server (`total`, on a live session) differs from the
   library's default session timeout (900 s).

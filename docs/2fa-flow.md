@@ -182,7 +182,9 @@ Base `/consumidores/rest/`, library headers (iOS app), raw log kept locally in
 4. Whether a login with `uCcr` (password `"00000000"`, `uCcr` at position 7)
    avoids future two-factor requests.
 
-## Proposed library API (ideenergy)
+## Library API (ideenergy)
+
+Implemented as proposed here; see the CHANGELOG.
 
 - The login always sends 12 values (position 11 `null`).
 - `login()` raises `TwoFactorRequiredError(ClientError)` on `userExpired` with

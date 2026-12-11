@@ -158,19 +158,28 @@ all requests must share one cookie jar.
 
 The library first does `GET https://www.i-de.es` (response ignored).
 
-The body is a JSON array of 10 positional values. Only the first two are known;
-the library sends the rest fixed:
+The body is a JSON array of 12 positional values, as the i-DE web sends them
+(meaning of each one in [2fa-flow.md](2fa-flow.md)). Position 11 is the
+two-factor `num`, `null` on a plain login:
 
 ```json
-["<username>", "<password>", "", "Android 6.0", "Móvil",
- "Chrome 119.0.0.0", "0", "", "s", ""]
+["<username>", "<password>", null, "Android 6.0", "Móvil",
+ "Chrome 119.0.0.0", "0", "", "s", null, null, null]
 ```
 
 ```json
 {"success": "true"}
 ```
 
-`success` is a string. Ignored: `redirect`, `zona`, `idioma`, `uCcr`.
+`success` is a string. Ignored: `redirect`, `zona`, `idioma`, `uCcr`. When
+two-factor authentication is required: `success: "userExpired"` with
+`message`, `userTfno`, `num` and `sol` (ignored).
+
+### `POST usuarioNew/activarUsuarioCaducado/`
+
+Checks the SMS code: body `{"usuario": "<username>", "codigo": "<6 digits>"}`.
+Answers `{"success": "true", "numAccesos": "0", "num": "<opaque>"}`; the login
+is then completed with that `num`. See [2fa-flow.md](2fa-flow.md).
 
 ### `POST loginNew/mantenerSesion/`
 
