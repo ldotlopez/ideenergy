@@ -32,6 +32,7 @@ from ideenergy.cli import parse_local_datetime
 from ideenergy.client import (
     _KEEP_SESSION,
     _LOGIN_ENDPOINT,
+    InvalidContractError,
     InvalidData,
     RequestFailedError,
 )
@@ -581,6 +582,39 @@ class TestKeepaliveResponse(unittest.IsolatedAsyncioTestCase):
 
     async def test_unexpected_body_warns(self):
         await self.keepalive(["not", "an", "object"])
+
+
+class TestContractSelection(unittest.IsolatedAsyncioTestCase):
+    LIST = {"success": True, "contratos": [{"codContrato": "1"}]}
+    SELECTED = {"success": True}
+
+    def client(self, contract):
+        client = Client(None, "x", "y", contract=contract, session_auto_refresh=False)
+        client.request_json = AsyncMock(side_effect=[self.LIST, self.SELECTED])
+        return client
+
+    async def test_listing_restores_the_selection(self):
+        client = self.client("123")
+
+        self.assertEqual(await client.get_contracts(), self.LIST["contratos"])
+
+        urls = [x.args[1] for x in client.request_json.await_args_list]
+        self.assertTrue(urls[0].endswith("/cto/listaCtos/"))
+        self.assertTrue(urls[1].endswith("/cto/seleccion/123"))
+
+    async def test_nothing_to_restore_without_contract(self):
+        client = self.client(None)
+
+        await client.get_contracts()
+
+        self.assertEqual(client.request_json.await_count, 1)
+
+    async def test_failed_restore_raises(self):
+        client = self.client("123")
+        client.request_json.side_effect = [self.LIST, {"success": False}]
+
+        with self.assertRaises(InvalidContractError):
+            await client.get_contracts()
 
 
 if __name__ == "__main__":
