@@ -24,6 +24,7 @@ import logging
 import os
 import re
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Concatenate, ParamSpec, TypeVar
@@ -46,6 +47,7 @@ from .endpoints import (
     _POWER_DEMAND_LIMITS_ENDPOINT,
     _POWER_DEMAND_PERIOD_ENDPOINT,
     _REST_BASE_URL,
+    _TWO_FACTOR_CHECK_ENDPOINT,
 )
 from .types import (
     HistoricalConsumption,
@@ -189,18 +191,29 @@ class Client:
         self,
         session: aiohttp.ClientSession,
         username: str,
-        password: str,
+        password: str | None = None,
         contract: str | None = None,
         logger: logging.Logger | None = None,
         session_timeout: timedelta | int = SESSION_TIMEOUT,
         session_auto_refresh: bool = SESSION_AUTO_REFRESH,
+        user_token: str | None = None,
     ) -> None:
+        """Give ``password``, ``user_token`` or both.
+
+        ``user_token`` is the token i-DE returns after each login ("remember
+        me", ``uCcr``). When given, logins use it instead of the password; see
+        the ``user_token`` property and docs/2fa-flow.md.
+        """
+        if not password and not user_token:
+            raise ValueError("A password or a user token is required")
+
         if not isinstance(session_timeout, timedelta):
             session_timeout = timedelta(seconds=session_timeout)
 
         self._sess = session
         self._username = username
         self._password = password
+        self._user_token = user_token or None
         self._contract = contract
         self._session_timeout = timedelta(seconds=session_timeout.total_seconds() * 0.9)
         self._session_auto_refresh = session_auto_refresh
@@ -228,8 +241,17 @@ class Client:
         return self._username
 
     @property
-    def password(self) -> str:
+    def password(self) -> str | None:
         return self._password
+
+    @property
+    def user_token(self) -> str | None:
+        """The latest user token: the one given, or the one the last login returned.
+
+        It replaces the password in later logins. Store it to create new clients
+        with it; it changes rarely (it did not change between two logins).
+        """
+        return self._user_token
 
     @property
     def contract(self) -> str | None:
@@ -296,55 +318,146 @@ class Client:
     # Methods
     #
 
-    async def login(self) -> None:
-        payload = [
+    def _login_payload(self, num: str | None = None) -> list[str | None]:
+        """The login body: 12 positional values, as the i-DE web sends them.
+
+        ``num`` (position 11) carries the two-factor state; ``None`` on a plain
+        login. With fewer values, a login that needs two-factor authentication
+        answers HTTP 500. See docs/2fa-flow.md for the meaning of each value.
+        """
+        # A user token replaces the password, which is then sent as "00000000"
+        token = self._user_token
+        return [
             self.username,
-            self.password,
-            "",
-            "Android 6.0",
-            "Móvil",
-            "Chrome 119.0.0.0",
-            "0",
-            "",
-            "s",
-            "",
+            "00000000" if token else self.password,
+            None,  # reCAPTCHA token
+            "Android 6.0",  # OS
+            "Móvil",  # device
+            "Chrome 119.0.0.0",  # browser
+            "0",  # codSolicitud
+            token or "",  # uCcr: the user token
+            "s",  # remember me
+            None,  # Google token
+            None,  # Apple token
+            num,
         ]
-        # payload = [
-        #     self.username,
-        #     self.password,
-        #     None,
-        #     "Linux -",
-        #     "PC",
-        #     "Firefox 145.0",
-        #     "0",
-        #     "",
-        #     "s",
-        #     None,
-        #     None,
-        #     None,
-        # ]
 
+    async def _post_login(self, num: str | None = None) -> dict[str, Any]:
         await self.request_bytes("GET", _BASE_URL)
-        data = await self.request_json("POST", _LOGIN_ENDPOINT, json=payload)
-
+        data = await self.request_json(
+            "POST", _LOGIN_ENDPOINT, json=self._login_payload(num)
+        )
         if not isinstance(data, dict):
             LOGGER.error(f"{self}: auth failed, invalid data")
             raise InvalidData(data)
 
-        if data.get("success", "") == "userExpired":
-            LOGGER.error(f"{self}: auth failed, user session expired")
+        _warn_unexpected("POST", _LOGIN_ENDPOINT, data)
+        return data
+
+    @staticmethod
+    def _two_factor_challenge(data: dict[str, Any]) -> TwoFactorChallenge | None:
+        """The challenge in a ``userExpired`` answer, if it allows an SMS."""
+        num, phone = data.get("num"), data.get("userTfno")
+        if isinstance(num, str) and num and isinstance(phone, str) and phone:
+            return TwoFactorChallenge(num=num, masked_phone=phone)
+        return None
+
+    async def _finish_login(self, data: dict[str, Any]) -> None:
+        """Handle a login answer: raise on failure, start the session on success."""
+        success = data.get("success", "")
+
+        if success == "userExpired":
+            if challenge := self._two_factor_challenge(data):
+                LOGGER.warning(f"{self}: auth needs a two-factor (SMS) code")
+                raise TwoFactorRequiredError(data, challenge)
+
+            LOGGER.error(f"{self}: auth failed, user expired")
             raise UserExpiredError(data)
 
-        if data.get("success", "false") != "true":
+        if success != "true":
             LOGGER.error(f"{self}: auth failed, no success")
             raise CommandError(data)
 
         self._last_activity_ts = datetime.now()
         self._session_doubtful = False
         LOGGER.debug(f"{self}: succesfully authenticaded")
+        self._update_user_token(data.get("uCcr"))
 
         if self._contract:
             await self.select_contract(self._contract)
+
+    def _update_user_token(self, token: Any) -> None:
+        # An empty token keeps the current one: old logins answered "" and
+        # dropping it would leave a token-only client without credentials
+        if not isinstance(token, str) or not token or token == self._user_token:
+            return
+
+        LOGGER.debug(
+            f"{self}: user token " + ("changed" if self._user_token else "received")
+        )
+        self._user_token = token
+
+    async def login(self) -> None:
+        """Log in, with the user token if there is one, else with the password.
+
+        Raises ``TwoFactorRequiredError`` when i-DE asks for an SMS code: pass
+        its ``challenge`` to ``request_two_factor_code()``, then the code to
+        ``submit_two_factor_code()``.
+        """
+        await self._finish_login(await self._post_login())
+
+    async def request_two_factor_code(
+        self, challenge: TwoFactorChallenge
+    ) -> TwoFactorChallenge:
+        """Ask i-DE to send the SMS code. Also resends it.
+
+        Returns the new challenge, to use in a later resend.
+        """
+        async with self._session_lock:
+            data = await self._post_login(challenge.num)
+
+        if data.get("success") == "true":
+            # Not seen: i-DE no longer asks for the code
+            LOGGER.warning(f"{self}: two-factor no longer required, logged in")
+            await self._finish_login(data)
+            return challenge
+
+        if data.get("success") != "userExpired" or not (
+            new_challenge := self._two_factor_challenge(data)
+        ):
+            LOGGER.error(f"{self}: two-factor code could not be sent")
+            raise UserExpiredError(data)
+
+        LOGGER.info(f"{self}: two-factor code sent by SMS")
+        return new_challenge
+
+    async def submit_two_factor_code(self, code: str) -> None:
+        """Check the SMS code and complete the login.
+
+        Raises ``InvalidTwoFactorCodeError`` when i-DE rejects the code.
+        """
+        code = code.strip()
+        if not (len(code) == 6 and code.isdigit()):
+            raise ValueError("The two-factor code must be 6 digits")
+
+        async with self._session_lock:
+            data = await self.request_json(
+                "POST",
+                _TWO_FACTOR_CHECK_ENDPOINT,
+                json={"usuario": self.username, "codigo": code},
+            )
+            if not isinstance(data, dict):
+                LOGGER.error(f"{self}: two-factor check failed, invalid data")
+                raise InvalidData(data)
+            _warn_unexpected("POST", _TWO_FACTOR_CHECK_ENDPOINT, data)
+
+            num = data.get("num")
+            if data.get("success") != "true" or not isinstance(num, str) or not num:
+                LOGGER.error(f"{self}: two-factor code rejected")
+                raise InvalidTwoFactorCodeError(data)
+
+            LOGGER.info(f"{self}: two-factor code accepted")
+            await self._finish_login(await self._post_login(num))
 
     # async def verify_is_logged(self) -> bool:
     #     sess_info = await self.renew_session()
@@ -594,6 +707,56 @@ class UserExpiredError(ClientError):
 
     def __str__(self):
         return f"User expired: {self.data!r}"
+
+
+@dataclass(frozen=True, slots=True)
+class TwoFactorChallenge:
+    """State of a pending two-factor (SMS) login.
+
+    ``num`` is an opaque value from i-DE that changes at every step.
+    ``masked_phone`` is the phone the SMS goes to, with all but the last
+    digits hidden by i-DE.
+    """
+
+    num: str
+    masked_phone: str
+
+    def __repr__(self) -> str:
+        return f"TwoFactorChallenge(masked_phone={self.masked_phone!r})"
+
+
+class TwoFactorRequiredError(UserExpiredError):
+    """i-DE asks for an SMS code. Continue with ``challenge``.
+
+    Subclass of ``UserExpiredError``, which callers already handled as
+    "the user must act on the i-DE website".
+    """
+
+    def __init__(self, data, challenge: TwoFactorChallenge):
+        super().__init__(data)
+        self.challenge = challenge
+
+    def __str__(self):
+        return "Two-factor (SMS) authentication required"
+
+
+class InvalidTwoFactorCodeError(ClientError):
+    """i-DE rejected the SMS code."""
+
+    def __init__(self, data):
+        self.data = data
+
+    @property
+    def attempts_left(self) -> int | None:
+        """Attempts left, computed as the i-DE web does. Not verified."""
+        try:
+            used = int(self.data.get("numAccesos"))
+        except (AttributeError, TypeError, ValueError):
+            return None
+        return 0 if used <= 0 else max(0, 3 - used)
+
+    def __str__(self):
+        return "Two-factor code rejected"
 
 
 def slugify(value: str) -> str:

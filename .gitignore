@@ -154,3 +154,6 @@ CLAUDE.local.md
 .vscode
 session-report-*/
 spec-report-*/
+
+# Captures and probe reports (raw exchanges, cookies, tokens)
+traces/

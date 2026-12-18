@@ -114,7 +114,31 @@ El login es automático en la primera llamada y la sesión se renueva sola.
 
 Las fechas llevan zona horaria: `start`/`end` deben tenerla (sin ella se lanza `ValueError`), y los periodos devueltos están en Europe/Madrid (`ideenergy.LOCAL_TZ`), también en los días de cambio de hora (23/25 horas).
 
-Errores: `ClientError` y derivadas (`RequestFailedError`, `CommandError`, `InvalidData`, `InvalidContractError`, `UserExpiredError`).
+Errores: `ClientError` y derivadas (`RequestFailedError`, `CommandError`, `InvalidData`, `InvalidContractError`, `UserExpiredError`, `TwoFactorRequiredError`, `InvalidTwoFactorCodeError`).
+
+### Doble factor (SMS)
+
+Cuando i-DE pide un código por SMS, el login lanza `TwoFactorRequiredError`. Su `challenge` indica el teléfono enmascarado al que irá el SMS:
+
+```python
+try:
+    await client.login()
+except ideenergy.TwoFactorRequiredError as e:
+    challenge = await client.request_two_factor_code(e.challenge)  # envía el SMS
+    await client.submit_two_factor_code(input("Código: "))  # completa el login
+```
+
+`request_two_factor_code()` también sirve para reenviar el SMS (con el último `challenge`). Un código erróneo lanza `InvalidTwoFactorCodeError`, con `attempts_left`. El CLI hace este diálogo si se ejecuta en una terminal. Detalles en `docs/2fa-flow.md`.
+
+### Token de usuario
+
+Tras cada login, i-DE devuelve un token de usuario (el "recordarme" de su web) que sustituye a la contraseña. `client.user_token` da el último recibido; guárdalo para crear clientes nuevos sin contraseña:
+
+```python
+client = ideenergy.Client(session, "usuario@example.com", user_token=token)
+```
+
+Hay que dar contraseña, token o ambos; si hay token, se usa el token. Es tan secreto como la contraseña. En el CLI: `--user-token` (o `I_DE_ENERGY_USER_TOKEN`) y `--print-user-token`.
 
 ## Desarrollo sin tocar la API real
 
