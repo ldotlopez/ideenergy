@@ -25,6 +25,9 @@ _REST_BASE_URL = f"{_BASE_URL}/consumidores/rest"
 _LOGIN_ENDPOINT = f"{_REST_BASE_URL}/loginNew/login/"
 _KEEP_SESSION = f"{_REST_BASE_URL}/loginNew/mantenerSesion/"
 
+# Two-factor (SMS) authentication: checks the code. See docs/2fa-flow.md
+_TWO_FACTOR_CHECK_ENDPOINT = f"{_REST_BASE_URL}/usuarioNew/activarUsuarioCaducado/"
+
 # Contracts
 _CONTRACTS_ENDPOINT = f"{_REST_BASE_URL}/cto/listaCtos/"
 _CONTRACT_SELECTION_ENDPOINT = f"{_REST_BASE_URL}/cto/seleccion/"
